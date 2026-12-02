@@ -3510,11 +3510,14 @@ function renderMaturity() {
       const start = st.startDay;
       const end   = i < lastIdx ? stages[i + 1].startDay : maxDay;
       const dur   = end - start;
-      const pct   = ((dur / totalSpan) * 100).toFixed(2);
+      const pct   = ((dur / totalSpan) * 100);
       const color = STAGE_HEX_SOFT[i % STAGE_HEX_SOFT.length];
       const border= STAGE_BORDER[i % STAGE_BORDER.length];
-      return `<div class="mat-seg" style="width:${pct}%;background:${color};border-bottom:3px solid ${border}" title="${esc(st.name)}: day ${start}–${end-1}">
-        <span class="mat-seg-label" style="color:${border}">${esc(tStage(st.name))}</span>
+      const fullName = esc(tStage(st.name));
+      // For very narrow segments show 1–2 chars; below ~5% show nothing (tooltip still works)
+      const labelText = pct >= 14 ? fullName : pct >= 6 ? fullName.charAt(0) : '';
+      return `<div class="mat-seg" style="width:${pct.toFixed(2)}%;background:${color};border-bottom:3px solid ${border}" title="${fullName}: day ${start}–${end-1}">
+        ${labelText ? `<span class="mat-seg-label" style="color:${border}">${labelText}</span>` : ''}
       </div>`;
     }).join('');
 
@@ -3540,7 +3543,7 @@ function renderMaturity() {
       const targetStr = start === 0 ? 'Birth day' : targetDate.toLocaleDateString('en-GB', { day:'numeric', month:'short', year:'numeric' });
 
       const durLabel  = dur !== null ? `${dur} day${dur !== 1 ? 's' : ''}` : 'ongoing';
-      const rangeLabel= end !== null ? `Day ${start} – Day ${end - 1}` : `Day ${start}+`;
+      const rangeLabel= end !== null ? `d${start}–d${end - 1}` : `d${start}+`;
 
       return `<tr>
         <td><span class="mat-dot" style="background:${color}"></span>${esc(tStage(st.name))}</td>
