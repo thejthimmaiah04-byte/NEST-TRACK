@@ -3597,8 +3597,9 @@ function renderSpecies() {
     const stages = [...(sp.stages||[])].sort((a,b)=>a.startDay-b.startDay);
     const rows = stages.map((st,i) => {
       const next = stages[i+1];
+      const dur = next ? (next.startDay - st.startDay) : null;
       return `<tr><td><span style="display:inline-block;width:10px;height:10px;border-radius:3px;background:${stageColor(i)};margin-right:7px;vertical-align:middle"></span>${esc(tStage(st.name))}</td>
-        <td class="num">${next ? `${st.startDay}–${next.startDay-1} d` : `${st.startDay}+ d`}</td></tr>`;
+        <td class="num">${dur !== null ? `${dur} day${dur !== 1 ? 's' : ''}` : 'until end'}</td></tr>`;
     }).join('');
     html += `<div class="card">
       <div class="spread"><div><b>${esc(sp.name)}</b><div class="species-id-chip">ID: <code>${esc(sp.id)}</code></div></div>
@@ -3607,7 +3608,7 @@ function renderSpecies() {
           <button class="icon-btn" data-act="del-species" data-id="${sp.id}" title="Delete">🗑</button>
         </div>
       </div>
-      <table class="tbl mt"><thead><tr><th>Stage</th><th class="num">Age range</th></tr></thead><tbody>${rows}</tbody></table>
+      <table class="tbl mt"><thead><tr><th>Stage</th><th class="num">Duration</th></tr></thead><tbody>${rows}</tbody></table>
       <div class="sp-meta-row">
         ${sp.gestation ? `<span class="sp-meta-chip">Gestation: ${sp.gestation}d</span>` : ''}
         ${sp.lifespan  ? `<span class="sp-meta-chip">Lifespan: ${sp.lifespan}d</span>` : ''}
@@ -4914,15 +4915,28 @@ function editCohortModal(cohortId, trayId) {
 /* ----- Species editor ----- */
 function speciesModal(existing) {
   const sp = existing || { name:'', stages:[
-    {name:'Pinky',startDay:0},{name:'Fuzzy',startDay:5},
-    {name:'Hopper',startDay:10},{name:'Adult',startDay:21}
+    {name:'Pinky',startDay:0},{name:'Fuzzy',startDay:7},
+    {name:'Hopper',startDay:14},{name:'Adult',startDay:21}
   ]};
-  const stageRows = stages => stages.map((st,i) => `
+  // Convert startDay array → duration array for display
+  const toDurations = stages => {
+    const sorted = [...stages].sort((a,b)=>a.startDay-b.startDay);
+    return sorted.map((st,i) => ({
+      name: st.name,
+      duration: sorted[i+1] ? sorted[i+1].startDay - st.startDay : null
+    }));
+  };
+  const stageRows = stages => {
+    const durs = toDurations(stages);
+    return durs.map((st,i) => `
     <div class="stage-row">
-      <input type="text"   value="${esc(st.name)}"   data-sname placeholder="Stage name" />
-      <input type="number" inputmode="numeric" pattern="[0-9]*" value="${st.startDay}" data-sday  placeholder="Start day" min="0" />
+      <input type="text" value="${esc(st.name)}" data-sname placeholder="Stage name" />
+      ${st.duration !== null
+        ? `<input type="number" inputmode="numeric" pattern="[0-9]*" value="${st.duration}" data-sdur placeholder="Days" min="1" />`
+        : `<input type="text" value="until end" data-sdur-last disabled style="opacity:0.4;font-style:italic;width:80px" />`}
       <button class="icon-btn" data-del-stage="${i}">✕</button>
     </div>`).join('');
+  };
 
   openModal(existing?t('edit_species'):t('add_species'), `
     <label class="field"><span>Species name</span>
@@ -4943,26 +4957,45 @@ function speciesModal(existing) {
     <label class="field"><span>Natural lifespan (days)</span>
       <input id="f-lifespan" type="number" inputmode="numeric" pattern="[0-9]*" min="1" value="${sp.lifespan||''}" placeholder="e.g. 730 = 2 years" /></label>
     <p class="small muted" style="margin:-8px 0 10px">Used to show a natural death curve on the forecast and to prioritise oldest animals in harvest search.</p>
-    <span class="small muted">Stages — name and the age in days it enters that stage (0 = birth).</span>
+    <span class="small muted">Stages — enter how many days the animal stays in each stage. The last stage has no end.</span>
     <div class="stage-rows mt" id="stage-rows">${stageRows(sp.stages)}</div>
     <button class="btn sm" id="add-stage">+ Add stage</button>
     <hr class="hr" />
     <button class="btn primary block" data-save>Save species</button>
   `, root => {
     const rowsEl = $('#stage-rows', root);
-    const collect = () => $$('.stage-row', rowsEl).map(r => ({
-      name: $('[data-sname]',r).value.trim(),
-      startDay: Number($('[data-sday]',r).value)||0
-    }));
+    // Collect as durations, then convert to startDays
+    const collect = () => {
+      const rows = $$('.stage-row', rowsEl);
+      const result = [];
+      let day = 0;
+      rows.forEach((r, i) => {
+        const name = $('[data-sname]',r).value.trim();
+        const durEl = $('[data-sdur]',r);
+        const dur = durEl ? (Number(durEl.value)||7) : null;
+        result.push({ name, startDay: day, _dur: dur });
+        if (dur !== null) day += dur;
+      });
+      return result;
+    };
     const rebind = () => $$('[data-del-stage]', rowsEl).forEach(b => b.onclick = () => {
       const cur = collect(); cur.splice(Number(b.dataset.delStage),1);
-      rowsEl.innerHTML = stageRows(cur.length?cur:[{name:'',startDay:0}]); rebind();
+      // Rebuild with stage names and durations
+      const rebuilt = cur.map((s,i) => ({ name: s.name, startDay: s.startDay }));
+      // Re-derive startDays from durations
+      let d = 0;
+      const withDays = cur.map(s => { const r = {name:s.name, startDay:d}; d += (s._dur||7); return r; });
+      rowsEl.innerHTML = stageRows(withDays.length ? withDays : [{name:'',startDay:0}]); rebind();
     });
     rebind();
     $('#add-stage', root).onclick = () => {
       const cur = collect();
-      cur.push({name:'', startDay:(cur.at(-1)?.startDay||0)+5});
-      rowsEl.innerHTML = stageRows(cur); rebind();
+      // Insert new stage before last (which has no duration)
+      const last = cur.pop();
+      cur.push({name:'', startDay: last ? last.startDay : 0, _dur:7});
+      if (last) cur.push(last);
+      const withDays = (() => { let d=0; return cur.map(s=>{ const r={name:s.name,startDay:d}; d+=(s._dur||7); return r; }); })();
+      rowsEl.innerHTML = stageRows(withDays); rebind();
     };
     $('[data-save]', root).onclick = () => {
       const name     = $('#f-name', root).value.trim();
@@ -4972,7 +5005,7 @@ function speciesModal(existing) {
       const ratio    = { males: ratioM, females: ratioF };
       const gestation = parseInt($('#f-gestation', root).value, 10) || null;
       const lifespan = parseInt($('#f-lifespan', root).value, 10) || null;
-      let stages = collect().filter(s => s.name);
+      let stages = collect().filter(s => s.name).map(s => ({name:s.name, startDay:s.startDay}));
       if (!name) return toast('Enter a species name', true);
       if (!stages.length) return toast('Add at least one stage', true);
       stages.sort((a,b)=>a.startDay-b.startDay);
