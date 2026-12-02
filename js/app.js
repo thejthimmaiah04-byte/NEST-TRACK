@@ -1146,24 +1146,6 @@ function computeShuffleRecommendations() {
     }
   }
 
-  // Pass 4 — gravid females overdue (gravidSince + gestation < today)
-  for (const tray of live('trays')) {
-    if (!tray.gravidFemales || !tray.gravidSince) continue;
-    if (isNaN(new Date(tray.gravidSince).getTime())) continue;
-    const sp = speciesOf(tray);
-    const gestation = sp?.gestation || 21;
-    const dueDate = addDays(parseYMD(tray.gravidSince), gestation);
-    if (dueDate < now) {
-      const overdueDays = Math.floor((now - dueDate) / 86400000);
-      recs.push({
-        id: 'overdue-' + tray.id,
-        from: null, to: tray, trayId: tray.id, count: 0, sex: '🤰',
-        detail: `${tray.name}: ${tray.gravidFemales} gravid ♀ overdue by ${overdueDays}d (expected birth ${fmtDate(dueDate)}). Check tray.`,
-        actionLabel: 'Check tray', dismissable: true
-      });
-    }
-  }
-
   // Pass 5 — adult trays with no sex data entered
   for (const tray of live('trays')) {
     if (tray.adultMales != null || tray.adultFemales != null) continue;
@@ -3714,47 +3696,39 @@ function getAppNotifications() {
   const today = new Date(); today.setHours(0,0,0,0);
   const todayYMD = toYMD(today);
 
-  // Births — gravid females due within 2 days or overdue
+  // Births — gravid females due today only
   for (const tray of live('trays')) {
     if (!tray.gravidFemales || !tray.gravidSince) continue;
     const sp = speciesOf(tray);
     if (!sp?.gestation) continue;
     const dueDate  = addDays(parseYMD(tray.gravidSince), sp.gestation);
     const daysLeft = Math.floor((dueDate - today) / 86400000);
-    if (daysLeft > 2) continue;
-    const overdue = daysLeft < 0;
+    if (daysLeft !== 0) continue; // today only
     notifs.push({
       id: 'birth-' + tray.id,
-      type: overdue ? 'error' : 'warn',
-      icon: overdue ? '🚨' : '🐣',
-      title: `${tray.name} — birth ${overdue ? `overdue ${Math.abs(daysLeft)}d` : daysLeft === 0 ? 'due today' : `due in ${daysLeft}d`}`,
+      type: 'warn', icon: '🐣',
+      title: `${tray.name} — birth due today`,
       body:  `${tray.gravidFemales} gravid ♀ · expected ${fmtDate(dueDate)}`,
       action: 'open-tray-from-rec', actionLabel: 'View tray', trayId: tray.id
     });
   }
 
-  // Births — litters recorded in the last 7 days (not just today)
-  const sevenDaysAgo = toYMD(addDays(today, -6)); // 7-day window inclusive of today
+  // Births — litters recorded today only
   const birthsByTray = new Map();
   for (const c of live('cohorts')) {
     const cYMD = normYMD(c.birthDate);
-    if (!cYMD || cYMD < sevenDaysAgo || cYMD > todayYMD) continue;
+    if (!cYMD || cYMD !== todayYMD) continue;
     const tray = byId('trays', c.trayId);
     const name = tray?.name || (c.trayId ? c.trayId : 'Unknown tray');
-    const prev = birthsByTray.get(name) || { count: 0, litters: 0, latest: cYMD };
-    birthsByTray.set(name, {
-      count: prev.count + (Number(c.initialCount) || 0),
-      litters: prev.litters + 1,
-      latest: cYMD > prev.latest ? cYMD : prev.latest
-    });
+    const prev = birthsByTray.get(name) || { count: 0, litters: 0 };
+    birthsByTray.set(name, { count: prev.count + (Number(c.initialCount) || 0), litters: prev.litters + 1 });
   }
-  for (const [trayName, { count, litters, latest }] of birthsByTray) {
-    const isToday = latest === todayYMD;
+  for (const [trayName, { count, litters }] of birthsByTray) {
     notifs.push({
-      id: 'birth-recent-' + trayName,
+      id: 'birth-today-' + trayName,
       type: 'info', icon: '🐣',
-      title: `${trayName} — litter${litters !== 1 ? 's' : ''} born ${isToday ? 'today' : 'recently'}`,
-      body:  `${count} pinkies · ${litters} litter${litters !== 1 ? 's' : ''} in last 7 days`
+      title: `${trayName} — litter${litters !== 1 ? 's' : ''} born today`,
+      body:  `${count} pinkies · ${litters} litter${litters !== 1 ? 's' : ''}`
     });
   }
 
@@ -4420,9 +4394,9 @@ function trayDetailModal(trayId) {
     const d = addDays(parseYMD(gravidSince), sp.gestation);
     const daysLeft = Math.round((d - today) / 86400000);
     const label = d.toLocaleDateString(undefined, { month:'short', day:'numeric' });
-    if (daysLeft > 0)   return `<div class="birth-pred">🐣 Expected: <b>${label}</b> (${daysLeft}d)</div>`;
-    if (daysLeft >= -3) return `<div class="birth-pred due">🐣 Birth due now!</div>`;
-    return `<div class="birth-pred overdue">🐣 Birth overdue by ${Math.abs(daysLeft)}d</div>`;
+    if (daysLeft > 0)  return `<div class="birth-pred">🐣 Expected: <b>${label}</b> (${daysLeft}d)</div>`;
+    if (daysLeft === 0) return `<div class="birth-pred due">🐣 Birth due today!</div>`;
+    return '';
   })();
 
   const ratioHtml = (sp?.ratio?.males != null && sp?.ratio?.females != null && sex && (sex.males + sex.females) > 0) ? (() => {
