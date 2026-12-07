@@ -6200,162 +6200,313 @@ function buildAnnualData(year) {
 /* --- HTML generators --- */
 
 function generateMonthlyReportHTML(d) {
-  const growth      = d.growth >= 0 ? `+${d.growth}` : `${d.growth}`;
-  const growthColor = d.growth > 0 ? '#22c55e' : d.growth < 0 ? '#ef4444' : '#94a3b8';
-  const maxCount    = Math.max(...d.stageData.map(s => s.count), 1);
+  // ── Palette (4-color: navy bg, slate card, steel-blue accent, warm white text) ──
+  const C = { bg:'#0b1220', card:'#131e30', border:'#1e3251', accent:'#4f9cf9',
+              text:'#dde6f0', muted:'#6b7f99', pos:'#2ecc71', neg:'#e05252', warn:'#f0a500' };
+  const growth = d.growth >= 0 ? `+${d.growth.toLocaleString()}` : d.growth.toLocaleString();
+  const growthColor = d.growth > 0 ? C.pos : d.growth < 0 ? C.neg : C.muted;
+  const litters = newCohortCount(d);
 
-  const stageBars = d.stageData.map(s => {
-    const pct = Math.round((s.count / maxCount) * 100);
-    return `
-      <tr>
-        <td style="padding:5px 10px 5px 0;color:#94a3b8;font-size:12px;white-space:nowrap;width:72px">${esc(s.name)}</td>
-        <td style="padding:5px 0;width:100%">
-          <div style="background:#1e2035;border-radius:4px;overflow:hidden;height:18px">
-            <div style="background:${s.color};height:100%;width:${pct}%;min-width:3px"></div>
-          </div>
-        </td>
-        <td style="padding:5px 0 5px 12px;color:#e2e8f0;font-size:13px;font-weight:700;white-space:nowrap;text-align:right">${s.count.toLocaleString()}</td>
-      </tr>`;
+  // ── Breeding efficiency score (births ÷ (births+deaths) × 100) ──
+  const totalDeaths = Object.values(d.deathsByCause||{}).reduce((s,v)=>s+v,0);
+  const effScore = (d.births + totalDeaths) > 0
+    ? Math.round(d.births / (d.births + totalDeaths) * 100) : null;
+  const effColor = effScore === null ? C.muted : effScore >= 80 ? C.pos : effScore >= 50 ? C.warn : C.neg;
+
+  // ── Turnover rate (removals ÷ avg population × 100) ──
+  const avgPop = (d.popStart + d.popEnd) / 2 || 1;
+  const turnover = Math.round(d.totalRemoved / avgPop * 100);
+
+  // ── Stage distribution bars ──
+  const maxStage = Math.max(...d.stageData.map(s => s.count), 1);
+  const STAGE_COLORS = ['#f87171','#fbbf24','#60a5fa','#c084fc','#34d399','#fb923c'];
+  const stageBars = d.stageData.map((s, i) => {
+    const pct = Math.round(s.count / d.popEnd * 100);
+    const barW = Math.round(s.count / maxStage * 100);
+    const col  = STAGE_COLORS[i % STAGE_COLORS.length];
+    return `<tr>
+      <td style="padding:6px 10px 6px 0;color:${C.muted};font-size:12px;white-space:nowrap;width:66px;vertical-align:middle">${esc(s.name)}</td>
+      <td style="padding:6px 0;width:100%;vertical-align:middle">
+        <div style="background:${C.border};border-radius:4px;overflow:hidden;height:16px">
+          <div class="bar" style="background:${col};height:100%;width:${barW}%;min-width:3px;border-radius:4px"></div>
+        </div>
+      </td>
+      <td style="padding:6px 0 6px 10px;color:${C.text};font-size:12px;font-weight:700;white-space:nowrap;text-align:right;width:50px">${s.count.toLocaleString()}</td>
+      <td style="padding:6px 0 6px 8px;color:${C.muted};font-size:11px;white-space:nowrap;text-align:right;width:36px">${pct}%</td>
+    </tr>`;
   }).join('');
 
-  const reasonRows = Object.entries(d.byReason)
-    .sort((a, b) => b[1] - a[1])
-    .map(([reason, count]) => `
-      <tr>
-        <td style="padding:9px 14px;color:#94a3b8;font-size:13px;border-bottom:1px solid #1e2035">${esc(reason)}</td>
-        <td style="padding:9px 14px;color:#e2e8f0;font-size:13px;font-weight:700;text-align:right;border-bottom:1px solid #1e2035">${count.toLocaleString()}</td>
-      </tr>`).join('');
+  // ── Removal breakdown bars ──
+  const remEntries = Object.entries(d.byReason).sort((a,b) => b[1]-a[1]);
+  const maxRem = Math.max(...remEntries.map(e => e[1]), 1);
+  const remIcons = { Dead:'💀', Frozen:'❄️', Feeding:'🐍', Sold:'💰', Harvest:'🌾', Harvested:'🌾', Other:'📦', Transfer:'🔀' };
+  const reasonRows = remEntries.map(([reason, count]) => {
+    const barW = Math.round(count / maxRem * 100);
+    const col  = reason === 'Dead' ? C.neg : reason === 'Frozen' ? '#38bdf8' : reason === 'Feeding' ? C.warn : C.accent;
+    return `<tr>
+      <td style="padding:7px 12px;font-size:13px;color:${C.muted};white-space:nowrap;width:110px;border-bottom:1px solid ${C.border}">${remIcons[reason]||'📦'} ${esc(reason)}</td>
+      <td style="padding:7px 8px;border-bottom:1px solid ${C.border};width:100%">
+        <div style="background:${C.border};border-radius:3px;overflow:hidden;height:12px">
+          <div class="bar" style="background:${col};height:100%;width:${barW}%;min-width:2px;border-radius:3px"></div>
+        </div>
+      </td>
+      <td style="padding:7px 12px;font-size:13px;font-weight:700;color:${C.text};text-align:right;white-space:nowrap;width:50px;border-bottom:1px solid ${C.border}">${count.toLocaleString()}</td>
+    </tr>`;
+  }).join('');
 
-  const trayRows = d.topTrays.map((t, i) => `
-    <tr>
-      <td style="padding:9px 14px;color:#64748b;font-size:12px;border-bottom:1px solid #1e2035">#${i+1}</td>
-      <td style="padding:9px 14px;color:#e2e8f0;font-size:13px;font-weight:600;border-bottom:1px solid #1e2035">${esc(t.name)}</td>
-      <td style="padding:9px 14px;color:#a78bfa;font-size:13px;font-weight:700;text-align:right;border-bottom:1px solid #1e2035">${t.count.toLocaleString()}</td>
-    </tr>`).join('');
+  // ── Deaths by stage ──
+  const deathCauses = [...new Set(Object.values(d.deathsByStage||{}).flatMap(o => Object.keys(o)))];
+  const deathStages = Object.keys(d.deathsByStage||{});
+  const deathSection = deathStages.length ? `
+    <table style="font-family:'Segoe UI',Arial,sans-serif" width="100%" cellpadding="0" cellspacing="0">
+      <tr style="background:${C.border}">
+        <td style="padding:7px 12px;color:${C.muted};font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.06em">Stage</td>
+        ${deathCauses.map(c=>`<td style="padding:7px 12px;color:${C.muted};font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;text-align:center">${esc(c)}</td>`).join('')}
+        <td style="padding:7px 12px;color:${C.muted};font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;text-align:right">Total</td>
+      </tr>
+      ${deathStages.map(st => {
+        const cells = deathCauses.map(c=>`<td style="padding:7px 12px;color:${C.text};font-size:12px;font-weight:600;text-align:center;border-bottom:1px solid ${C.border}">${d.deathsByStage[st][c]||'—'}</td>`).join('');
+        const tot = deathCauses.reduce((s,c)=>s+(d.deathsByStage[st][c]||0),0);
+        return `<tr><td style="padding:7px 12px;color:${C.text};font-size:12px;border-bottom:1px solid ${C.border};white-space:nowrap">${esc(st)}</td>${cells}<td style="padding:7px 12px;color:${C.neg};font-size:12px;font-weight:700;text-align:right;border-bottom:1px solid ${C.border}">${tot}</td></tr>`;
+      }).join('')}
+    </table>` : '';
 
+  // ── Top trays ──
+  const trayRows = d.topTrays.map((t, i) => `<tr>
+    <td style="padding:8px 12px;color:${C.muted};font-size:12px;border-bottom:1px solid ${C.border};width:30px">${i+1}</td>
+    <td style="padding:8px 12px;color:${C.text};font-size:13px;font-weight:600;border-bottom:1px solid ${C.border}">${esc(t.name)}</td>
+    <td style="padding:8px 12px;color:${C.accent};font-size:13px;font-weight:700;text-align:right;border-bottom:1px solid ${C.border}">${t.count.toLocaleString()}</td>
+  </tr>`).join('');
+
+  // ── Species breakdown ──
+  const spTotal = d.speciesBreakdown.reduce((s,x)=>s+x.count,0)||1;
+  const speciesRows = d.speciesBreakdown.map((s,i) => {
+    const col = STAGE_COLORS[i % STAGE_COLORS.length];
+    const pct = Math.round(s.count/spTotal*100);
+    const bw  = Math.round(s.count/spTotal*100);
+    return `<tr>
+      <td style="padding:7px 0;color:${C.muted};font-size:13px;white-space:nowrap;width:80px">${esc(s.name)}</td>
+      <td style="padding:7px 8px;width:100%">
+        <div style="background:${C.border};border-radius:3px;overflow:hidden;height:14px">
+          <div class="bar" style="background:${col};height:100%;width:${bw}%;min-width:2px;border-radius:3px"></div>
+        </div>
+      </td>
+      <td style="padding:7px 0 7px 10px;color:${C.text};font-size:13px;font-weight:700;text-align:right;white-space:nowrap;width:50px">${s.count.toLocaleString()}</td>
+      <td style="padding:7px 0 7px 6px;color:${C.muted};font-size:11px;white-space:nowrap;width:34px">${pct}%</td>
+    </tr>`;
+  }).join('');
+
+  // ── Insights ──
   const insights = [];
-  if (d.growthPct > 10)       insights.push(`Your colony grew strongly by <b>${d.growthPct}%</b> — excellent breeding activity this month.`);
-  else if (d.growthPct < -10) insights.push(`Your colony contracted by <b>${Math.abs(d.growthPct)}%</b> — removals exceeded new births this month.`);
-  else                        insights.push(`Your colony held steady with a <b>${d.growthPct >= 0 ? '+' : ''}${d.growthPct}%</b> net population change.`);
-  if (d.births > 0)      insights.push(`<b>${d.births.toLocaleString()} pinkies born</b> here across ${newCohortCount(d)} litter${newCohortCount(d)!==1?'s':''}.`);
-  if (d.intakes > 0)    insights.push(`<b>${d.intakes.toLocaleString()} animals added</b> via intake (external stock).`);
-  if (d.frozenCount > 0) insights.push(`<b>${d.frozenCount.toLocaleString()} animals</b> frozen this month.`);
-  if (d.harvestCount > 0) insights.push(`<b>${d.harvestCount.toLocaleString()} animals</b> harvested for sale or use.`);
+  if (d.growthPct > 10)       insights.push({ icon:'📈', text:`Colony grew by <b style="color:${C.pos}">${d.growthPct}%</b> — strong breeding activity this month.` });
+  else if (d.growthPct < -10) insights.push({ icon:'📉', text:`Colony contracted by <b style="color:${C.neg}">${Math.abs(d.growthPct)}%</b> — net removals exceeded additions.` });
+  else                        insights.push({ icon:'📊', text:`Colony held steady: <b style="color:${C.accent}">${d.growthPct >= 0 ? '+' : ''}${d.growthPct}%</b> net change.` });
+  if (d.births > 0)      insights.push({ icon:'🐣', text:`<b style="color:${C.pos}">${d.births.toLocaleString()} pinkies born</b> across ${litters} litter${litters!==1?'s':''} this month.` });
+  if (d.intakes > 0)     insights.push({ icon:'📥', text:`<b style="color:${C.accent}">${d.intakes.toLocaleString()} animals added</b> via external intake.` });
+  if (d.frozenCount > 0) insights.push({ icon:'❄️', text:`<b style="color:#38bdf8">${d.frozenCount.toLocaleString()} animals frozen</b> this month — stock replenished.` });
+  if (d.harvestCount > 0) insights.push({ icon:'🌾', text:`<b style="color:${C.warn}">${d.harvestCount.toLocaleString()} animals harvested</b> for sale or use.` });
+  if (effScore !== null && effScore < 70) insights.push({ icon:'⚠️', text:`Breeding efficiency at <b style="color:${effColor}">${effScore}%</b> — monitor mortality against birth rate.` });
+  if (turnover > 20) insights.push({ icon:'🔄', text:`Turnover rate is <b style="color:${C.warn}">${turnover}%</b> — high removal activity relative to colony size.` });
+  const insightRows = insights.map(it => `
+    <tr><td style="padding:7px 0;vertical-align:top;font-size:16px;width:28px">${it.icon}</td>
+        <td style="padding:7px 0;color:${C.text};font-size:14px;line-height:1.6">${it.text}</td></tr>`).join('');
 
-  const insightItems = insights.map(i => `<li style="margin:7px 0;color:#cbd5e1;line-height:1.65;font-size:14px">${i}</li>`).join('');
+  // ── Section header helper ──
+  const sh = (icon, label) => `<div style="display:flex;align-items:center;gap:8px;margin:0 0 16px">
+    <div style="font-size:15px">${icon}</div>
+    <div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.12em;color:${C.muted}">${label}</div>
+    <div style="flex:1;height:1px;background:${C.border};margin-left:6px"></div>
+  </div>`;
 
-  const speciesSection = d.speciesBreakdown.length > 1 ? `
-    <tr><td style="background:#0f0f1e;padding:24px 28px 28px">
-      <h2 style="margin:0 0 12px;color:#e2e8f0;font-size:13px;font-weight:700;text-transform:uppercase;letter-spacing:.1em">&#128060; Species Breakdown</h2>
-      <table width="100%" cellpadding="0" cellspacing="0">
-        ${d.speciesBreakdown.map(s => `
-          <tr>
-            <td style="padding:4px 0;color:#94a3b8;font-size:13px">${esc(s.name)}</td>
-            <td style="padding:4px 0;color:#e2e8f0;font-size:13px;font-weight:700;text-align:right">${s.count.toLocaleString()}</td>
-          </tr>`).join('')}
-      </table>
-    </td></tr>` : '';
+  // ── Population flow arrow row ──
+  const inflow = d.births + d.intakes;
+  const flowBar = (val, color, label) => `
+    <td style="text-align:center;padding:0 4px">
+      <div style="font-size:18px;font-weight:800;color:${color};font-variant-numeric:tabular-nums">${val >= 0 ? '+' : ''}${val.toLocaleString()}</div>
+      <div style="font-size:10px;color:${C.muted};text-transform:uppercase;letter-spacing:.06em;margin-top:3px">${label}</div>
+    </td>`;
 
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>NestTrak Report &mdash; ${d.monthName} ${d.year}</title>
+<title>NestTrak Colony Report — ${d.monthName} ${d.year}</title>
+<style>
+  *{box-sizing:border-box}
+  body{margin:0;padding:0;background:${C.bg};font-family:'Segoe UI',system-ui,Arial,sans-serif;color:${C.text}}
+  @keyframes barIn{from{width:0}to{width:var(--w,100%)}}
+  .bar{animation:barIn .9s cubic-bezier(.4,0,.2,1) forwards}
+  @keyframes fadeUp{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
+  .fade{animation:fadeUp .6s ease both}
+  .kpi-box{transition:box-shadow .2s}
+  .kpi-box:hover{box-shadow:0 0 0 1px ${C.accent}40}
+  a{color:${C.accent};text-decoration:none}
+  @media(prefers-color-scheme:light){body{background:#f1f5f9;color:#1e293b}}
+</style>
 </head>
-<body style="margin:0;padding:0;background:#0a0a14;font-family:'Segoe UI',Arial,sans-serif">
-<table width="100%" cellpadding="0" cellspacing="0" style="background:#0a0a14">
-  <tr><td align="center" style="padding:28px 16px">
-    <table width="600" cellpadding="0" cellspacing="0" style="max-width:600px;width:100%">
+<body>
+<table width="100%" cellpadding="0" cellspacing="0" style="background:${C.bg};min-height:100vh">
+<tr><td align="center" style="padding:32px 16px">
+<table width="640" cellpadding="0" cellspacing="0" style="max-width:640px;width:100%">
 
-      <!-- Header -->
-      <tr><td style="background:linear-gradient(135deg,#7c3aed 0%,#db2777 100%);border-radius:16px 16px 0 0;padding:44px 32px 36px;text-align:center">
-        <div style="font-size:52px;line-height:1;margin-bottom:12px">&#x1F400;</div>
-        <h1 style="margin:0 0 8px;color:#fff;font-size:26px;font-weight:800;letter-spacing:-0.5px">NestTrak Colony Report</h1>
-        <p style="margin:0;color:rgba(255,255,255,0.8);font-size:15px">${d.monthName} ${d.year} &middot; Monthly Summary</p>
-      </td></tr>
+<!-- ═══ HEADER ═══ -->
+<tr class="fade"><td style="background:${C.card};border-radius:14px 14px 0 0;border-bottom:3px solid ${C.accent};padding:36px 32px 28px;text-align:center">
+  <div style="display:inline-flex;align-items:center;gap:10px;margin-bottom:14px">
+    <div style="font-size:36px;line-height:1">🐀</div>
+    <div style="text-align:left">
+      <div style="font-size:22px;font-weight:800;letter-spacing:-.4px;color:${C.text}">NestTrak</div>
+      <div style="font-size:11px;color:${C.muted};letter-spacing:.12em;text-transform:uppercase">Colony Management</div>
+    </div>
+  </div>
+  <div style="margin-top:12px">
+    <div style="font-size:17px;font-weight:700;color:${C.text}">${d.monthName} ${d.year} — Monthly Report</div>
+    <div style="font-size:12px;color:${C.muted};margin-top:4px">Generated ${new Date().toLocaleDateString('en-GB',{weekday:'long',day:'2-digit',month:'long',year:'numeric'})}</div>
+  </div>
+</td></tr>
 
-      <!-- Key metrics -->
-      <tr><td style="background:#111127;padding:0">
-        <table width="100%" cellpadding="0" cellspacing="0">
-          <tr>
-            <td width="25%" style="padding:22px 10px;text-align:center;border-right:1px solid #1e2035">
-              <div style="font-size:28px;font-weight:800;color:#a78bfa;font-variant-numeric:tabular-nums">${d.popEnd.toLocaleString()}</div>
-              <div style="font-size:10px;color:#64748b;text-transform:uppercase;letter-spacing:.07em;margin-top:5px">Live Animals</div>
-            </td>
-            <td width="25%" style="padding:22px 10px;text-align:center;border-right:1px solid #1e2035">
-              <div style="font-size:28px;font-weight:800;color:#34d399;font-variant-numeric:tabular-nums">${d.births.toLocaleString()}</div>
-              <div style="font-size:10px;color:#64748b;text-transform:uppercase;letter-spacing:.07em;margin-top:5px">Born Here</div>
-              ${d.intakes > 0 ? `<div style="font-size:12px;color:#60a5fa;margin-top:6px;font-weight:600">+${d.intakes.toLocaleString()} intake</div>` : ''}
-            </td>
-            <td width="25%" style="padding:22px 10px;text-align:center;border-right:1px solid #1e2035">
-              <div style="font-size:28px;font-weight:800;color:#fb923c;font-variant-numeric:tabular-nums">${d.totalRemoved.toLocaleString()}</div>
-              <div style="font-size:10px;color:#64748b;text-transform:uppercase;letter-spacing:.07em;margin-top:5px">Removed</div>
-            </td>
-            <td width="25%" style="padding:22px 10px;text-align:center">
-              <div style="font-size:28px;font-weight:800;color:${growthColor};font-variant-numeric:tabular-nums">${growth}</div>
-              <div style="font-size:10px;color:#64748b;text-transform:uppercase;letter-spacing:.07em;margin-top:5px">Net Change</div>
-            </td>
-          </tr>
-        </table>
-      </td></tr>
+<!-- ═══ KPI STRIP ═══ -->
+<tr class="fade"><td style="background:${C.card};border-top:1px solid ${C.border};padding:0">
+  <table width="100%" cellpadding="0" cellspacing="0">
+    <tr>
+      <td class="kpi-box" width="25%" style="padding:20px 10px;text-align:center;border-right:1px solid ${C.border}">
+        <div style="font-size:11px;color:${C.muted};text-transform:uppercase;letter-spacing:.08em;margin-bottom:8px">Live Animals</div>
+        <div style="font-size:30px;font-weight:800;color:${C.accent};font-variant-numeric:tabular-nums;line-height:1">${d.popEnd.toLocaleString()}</div>
+        <div style="font-size:11px;color:${C.muted};margin-top:6px">Month start: ${d.popStart.toLocaleString()}</div>
+      </td>
+      <td class="kpi-box" width="25%" style="padding:20px 10px;text-align:center;border-right:1px solid ${C.border}">
+        <div style="font-size:11px;color:${C.muted};text-transform:uppercase;letter-spacing:.08em;margin-bottom:8px">Born</div>
+        <div style="font-size:30px;font-weight:800;color:${C.pos};font-variant-numeric:tabular-nums;line-height:1">${d.births.toLocaleString()}</div>
+        ${d.intakes > 0 ? `<div style="font-size:11px;color:${C.accent};margin-top:6px">+${d.intakes.toLocaleString()} intake</div>` : `<div style="font-size:11px;color:${C.muted};margin-top:6px">${litters} litter${litters!==1?'s':''}</div>`}
+      </td>
+      <td class="kpi-box" width="25%" style="padding:20px 10px;text-align:center;border-right:1px solid ${C.border}">
+        <div style="font-size:11px;color:${C.muted};text-transform:uppercase;letter-spacing:.08em;margin-bottom:8px">Removed</div>
+        <div style="font-size:30px;font-weight:800;color:${C.warn};font-variant-numeric:tabular-nums;line-height:1">${d.totalRemoved.toLocaleString()}</div>
+        <div style="font-size:11px;color:${C.muted};margin-top:6px">${turnover}% turnover rate</div>
+      </td>
+      <td class="kpi-box" width="25%" style="padding:20px 10px;text-align:center">
+        <div style="font-size:11px;color:${C.muted};text-transform:uppercase;letter-spacing:.08em;margin-bottom:8px">Net Change</div>
+        <div style="font-size:30px;font-weight:800;color:${growthColor};font-variant-numeric:tabular-nums;line-height:1">${growth}</div>
+        <div style="font-size:11px;color:${C.muted};margin-top:6px">${Math.abs(d.growthPct)}% ${d.growth >= 0 ? 'growth' : 'decline'}</div>
+      </td>
+    </tr>
+  </table>
+</td></tr>
 
-      <!-- Insights -->
-      <tr><td style="background:#0f0f1e;padding:24px 28px">
-        <h2 style="margin:0 0 12px;color:#e2e8f0;font-size:13px;font-weight:700;text-transform:uppercase;letter-spacing:.1em">&#128161; Monthly Insights</h2>
-        <ul style="margin:0;padding-left:18px">${insightItems}</ul>
-      </td></tr>
+<!-- ═══ POPULATION FLOW ═══ -->
+<tr class="fade"><td style="background:${C.bg};padding:28px 32px">
+  ${sh('🔄','Population Flow')}
+  <table width="100%" cellpadding="0" cellspacing="0">
+    <tr style="vertical-align:middle">
+      <td style="text-align:center;padding:0 4px">
+        <div style="font-size:11px;font-weight:700;color:${C.muted};text-transform:uppercase;letter-spacing:.07em;margin-bottom:6px">Month Start</div>
+        <div style="background:${C.card};border:1px solid ${C.border};border-radius:10px;padding:14px 10px">
+          <div style="font-size:24px;font-weight:800;color:${C.text}">${d.popStart.toLocaleString()}</div>
+        </div>
+      </td>
+      <td style="text-align:center;color:${C.border};font-size:22px;padding:0 2px">→</td>
+      ${flowBar(inflow, C.pos, 'Added')}
+      <td style="text-align:center;color:${C.border};font-size:22px;padding:0 2px">→</td>
+      ${flowBar(-d.totalRemoved, C.neg, 'Removed')}
+      <td style="text-align:center;color:${C.border};font-size:22px;padding:0 2px">→</td>
+      <td style="text-align:center;padding:0 4px">
+        <div style="font-size:11px;font-weight:700;color:${C.muted};text-transform:uppercase;letter-spacing:.07em;margin-bottom:6px">Month End</div>
+        <div style="background:${C.card};border:2px solid ${C.accent};border-radius:10px;padding:14px 10px">
+          <div style="font-size:24px;font-weight:800;color:${C.accent}">${d.popEnd.toLocaleString()}</div>
+        </div>
+      </td>
+    </tr>
+  </table>
+</td></tr>
 
-      ${d.stageData.length ? `
-      <!-- Stage distribution -->
-      <tr><td style="background:#111127;padding:24px 28px">
-        <h2 style="margin:0 0 14px;color:#e2e8f0;font-size:13px;font-weight:700;text-transform:uppercase;letter-spacing:.1em">&#128200; Stage Distribution</h2>
-        <table width="100%" cellpadding="0" cellspacing="0">${stageBars}</table>
-      </td></tr>` : ''}
+<!-- ═══ STAGE DISTRIBUTION ═══ -->
+${d.stageData.length ? `<tr class="fade"><td style="background:${C.card};border-top:1px solid ${C.border};border-bottom:1px solid ${C.border};padding:28px 32px">
+  ${sh('📊','Stage Distribution')}
+  <table width="100%" cellpadding="0" cellspacing="0">${stageBars}</table>
+  <div style="margin-top:12px;font-size:11px;color:${C.muted}">Distribution of live animals by development stage at end of ${d.monthName}</div>
+</td></tr>` : ''}
 
-      ${d.totalRemoved > 0 ? `
-      <!-- Removal breakdown -->
-      <tr><td style="background:#0f0f1e;padding:24px 28px">
-        <h2 style="margin:0 0 12px;color:#e2e8f0;font-size:13px;font-weight:700;text-transform:uppercase;letter-spacing:.1em">&#9660; Removal Breakdown</h2>
-        <table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #1e2035;border-radius:8px;overflow:hidden">${reasonRows}</table>
-      </td></tr>` : ''}
+<!-- ═══ SPECIES BREAKDOWN ═══ -->
+${d.speciesBreakdown.length > 1 ? `<tr class="fade"><td style="background:${C.bg};padding:28px 32px">
+  ${sh('🧬','Species Breakdown')}
+  <table width="100%" cellpadding="0" cellspacing="0">${speciesRows}</table>
+</td></tr>` : ''}
 
-      ${Object.keys(d.deathsByStage||{}).length ? (() => {
-        const causes = [...new Set(Object.values(d.deathsByStage).flatMap(o => Object.keys(o)))];
-        const stages = Object.keys(d.deathsByStage);
-        const hdr = causes.map(c => `<td style="padding:7px 10px;color:#94a3b8;font-size:11px;font-weight:700;text-align:center;text-transform:uppercase;border-bottom:1px solid #1e2035">${c}</td>`).join('');
-        const rows = stages.map(st => {
-          const cells = causes.map(c => `<td style="padding:7px 10px;color:#e2e8f0;font-size:12px;font-weight:700;text-align:center;border-bottom:1px solid #1e2035">${d.deathsByStage[st][c]||'—'}</td>`).join('');
-          return `<tr><td style="padding:7px 10px;color:#94a3b8;font-size:12px;border-bottom:1px solid #1e2035;white-space:nowrap"><b>${st}</b></td>${cells}</tr>`;
-        }).join('');
-        return `<!-- Deaths by cause -->
-      <tr><td style="background:#111127;padding:24px 28px">
-        <h2 style="margin:0 0 12px;color:#e2e8f0;font-size:13px;font-weight:700;text-transform:uppercase;letter-spacing:.1em">&#128700; Deaths by Cause &amp; Stage</h2>
-        <table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #1e2035;border-radius:8px;overflow:hidden">
-          <thead><tr><td style="padding:7px 10px;color:#94a3b8;font-size:11px;font-weight:700;text-transform:uppercase;border-bottom:1px solid #1e2035">Stage</td>${hdr}</tr></thead>
-          <tbody>${rows}</tbody>
-        </table>
-      </td></tr>`;
-      })() : ''}
+<!-- ═══ REMOVAL BREAKDOWN ═══ -->
+${d.totalRemoved > 0 ? `<tr class="fade"><td style="background:${C.card};border-top:1px solid ${C.border};border-bottom:1px solid ${C.border};padding:28px 32px">
+  ${sh('📤','Removal Breakdown')}
+  <table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid ${C.border};border-radius:8px;overflow:hidden">${reasonRows}</table>
+</td></tr>` : ''}
 
-      ${d.topTrays.length ? `
-      <!-- Top trays -->
-      <tr><td style="background:#111127;padding:24px 28px">
-        <h2 style="margin:0 0 12px;color:#e2e8f0;font-size:13px;font-weight:700;text-transform:uppercase;letter-spacing:.1em">&#127942; Most Active Trays</h2>
-        <table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #1e2035;border-radius:8px;overflow:hidden">${trayRows}</table>
-      </td></tr>` : ''}
+<!-- ═══ DEATHS ═══ -->
+${deathStages.length ? `<tr class="fade"><td style="background:${C.bg};padding:28px 32px">
+  ${sh('💀','Mortality by Stage &amp; Cause')}
+  <div style="border:1px solid ${C.border};border-radius:8px;overflow:hidden">${deathSection}</div>
+  <div style="margin-top:10px;font-size:11px;color:${C.muted}">Total deaths this month: <b style="color:${C.neg}">${totalDeaths.toLocaleString()}</b>${effScore !== null ? ` · Breeding efficiency: <b style="color:${effColor}">${effScore}%</b>` : ''}</div>
+</td></tr>` : ''}
 
-      ${speciesSection}
+<!-- ═══ FROZEN STOCK ═══ -->
+${d.frozenCount > 0 ? `<tr class="fade"><td style="background:${C.card};border-top:1px solid ${C.border};border-bottom:1px solid ${C.border};padding:28px 32px">
+  ${sh('❄️','Frozen Stock Activity')}
+  <table width="100%" cellpadding="0" cellspacing="0">
+    <tr>
+      <td width="50%" style="text-align:center;padding:16px;background:rgba(56,189,248,.07);border-radius:10px;border:1px solid rgba(56,189,248,.2)">
+        <div style="font-size:28px;font-weight:800;color:#38bdf8">${d.frozenCount.toLocaleString()}</div>
+        <div style="font-size:11px;color:${C.muted};margin-top:4px;text-transform:uppercase;letter-spacing:.06em">Frozen This Month</div>
+      </td>
+    </tr>
+  </table>
+</td></tr>` : ''}
 
-      <!-- Footer -->
-      <tr><td style="background:#060610;border-radius:0 0 16px 16px;padding:22px 28px;text-align:center">
-        <p style="margin:0 0 4px;color:#475569;font-size:12px">Generated by <b style="color:#7c3aed">NestTrak</b> &middot; ${new Date().toLocaleDateString('en-GB',{day:'2-digit',month:'short',year:'numeric'})}</p>
-        <p style="margin:0;color:#334155;font-size:11px">Precision colony management for professional breeders</p>
-      </td></tr>
+<!-- ═══ TOP TRAYS ═══ -->
+${d.topTrays.length ? `<tr class="fade"><td style="background:${C.bg};padding:28px 32px">
+  ${sh('🏆','Most Active Trays')}
+  <table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid ${C.border};border-radius:8px;overflow:hidden">
+    <tr style="background:${C.border}">
+      <td style="padding:8px 12px;color:${C.muted};font-size:10px;text-transform:uppercase;letter-spacing:.07em;width:30px">#</td>
+      <td style="padding:8px 12px;color:${C.muted};font-size:10px;text-transform:uppercase;letter-spacing:.07em">Tray</td>
+      <td style="padding:8px 12px;color:${C.muted};font-size:10px;text-transform:uppercase;letter-spacing:.07em;text-align:right">Removals</td>
+    </tr>
+    ${trayRows}
+  </table>
+</td></tr>` : ''}
 
-    </table>
-  </td></tr>
+<!-- ═══ INSIGHTS ═══ -->
+<tr class="fade"><td style="background:${C.card};border-top:1px solid ${C.border};border-bottom:1px solid ${C.border};padding:28px 32px">
+  ${sh('💡','Monthly Insights')}
+  <table width="100%" cellpadding="0" cellspacing="0">${insightRows}</table>
+</td></tr>
+
+<!-- ═══ FOOTER ═══ -->
+<tr><td style="background:${C.card};border-radius:0 0 14px 14px;padding:20px 32px;text-align:center;border-top:1px solid ${C.border}">
+  <div style="font-size:12px;color:${C.muted}">Generated by <span style="color:${C.accent};font-weight:700">NestTrak</span> · The Liana Trust Colony Management</div>
+  <div style="font-size:11px;color:${C.border};margin-top:4px">${d.monthName} ${d.year} · Precision record-keeping for professional breeders</div>
+</td></tr>
+
 </table>
+</td></tr>
+</table>
+
+<script>
+// Animate bar widths via CSS custom properties (browser-only; ignored by email clients)
+document.querySelectorAll('.bar').forEach(el => {
+  const w = el.style.width;
+  el.style.setProperty('--w', w);
+  el.style.width = '0';
+  requestAnimationFrame(() => { el.style.width = w; });
+});
+// Animated counter for KPI numbers
+document.querySelectorAll('[data-count]').forEach(el => {
+  const target = parseInt(el.dataset.count, 10);
+  let start = 0; const dur = 1200; const t0 = performance.now();
+  const tick = now => {
+    const p = Math.min((now - t0) / dur, 1);
+    el.textContent = Math.round(start + (target - start) * (1 - Math.pow(1-p,3))).toLocaleString();
+    if (p < 1) requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+});
+</script>
 </body></html>`;
 }
 
