@@ -550,19 +550,21 @@ function rec(entity, fields) {
 }
 
 // Readable ID generators
+// Fix C9: check ALL records (including deleted) so IDs from deleted trays/species
+// are never reused — reuse would let a new record inherit an old record's history.
 function genTrayId(shelfId) {
   const shelf = byId('shelves', shelfId);
   const prefix = shelf ? shelf.name.trim()[0].toUpperCase() : 'T';
-  let n = live('trays').filter(t => t.shelfId === shelfId).length + 1;
-  while (live('trays').some(t => t.id === `${prefix}-${n}`)) n++;
+  let n = state.trays.filter(t => t.shelfId === shelfId).length + 1;
+  while (state.trays.some(t => t.id === `${prefix}-${n}`)) n++;
   return `${prefix}-${n}`;
 }
 function genSpeciesId(name) {
   const base = name.trim().slice(0,3).toUpperCase().replace(/[^A-Z]/g,'') || 'SPP';
-  if (!live('species').some(s => s.id === base)) return base;
+  if (!state.species.some(s => s.id === base)) return base;
   for (let i = 2; i < 20; i++) {
     const cand = base.slice(0,2) + i;
-    if (!live('species').some(s => s.id === cand)) return cand;
+    if (!state.species.some(s => s.id === cand)) return cand;
   }
   return uid();
 }
@@ -635,6 +637,8 @@ function stageIndexAt(cohort, atDate = new Date()) {
   const stages = [...sp.stages].sort((a,b) => a.startDay - b.startDay);
   const age = daysBetween(cohort.birthDate, atDate);
   if (isNaN(age)) return { idx:0, name:'Unknown', species:sp, age:null, stages };
+  // Fix C2a: cohort not yet born at the target date — do not count as stage 0
+  if (age < 0) return { idx:-1, name:'Unborn', species:sp, age, stages };
   let idx = 0;
   for (let i = 0; i < stages.length; i++) {
     if (age >= stages[i].startDay) idx = i; else break;
@@ -664,6 +668,9 @@ function stageTotalsAt(atDate = new Date(), filter = () => true, forecastMode = 
     if (!sp?.stages?.length) continue;
     const lastStage = [...sp.stages].sort((a, b) => (b.startDay||0) - (a.startDay||0))[0]?.name;
     const { name } = stageIndexAt(c, atDate);
+
+    // Fix C2a: skip cohorts not yet born at the target date
+    if (name === 'Unborn') continue;
 
     if (name === lastStage) {
       if (forecastMode) {
@@ -5542,9 +5549,23 @@ async function uploadChanges() {
     // Only re-render if remote sent back data we didn't already have
     if (mergedNewData) { markTabsDirty(); render(); } else { _tabDirty[activeTab] = true; render(); }
     toast(`✓ ${uploaded} change${uploaded !== 1 ? 's' : ''} uploaded to Google Sheets`);
+    // Fix C5: honour server conflicts — pull the winning server version into local state
+    // so both sides converge, rather than leaving local diverged silently.
     if (data.conflicts && Object.keys(data.conflicts).length > 0) {
-      const total = Object.values(data.conflicts).reduce((s, arr) => s + arr.length, 0);
-      setTimeout(() => toast(`⚠ ${total} record${total !== 1 ? 's' : ''} had conflicts — server version kept`, true), 1200);
+      let conflictTotal = 0;
+      for (const e of ENTITIES) {
+        for (const conflictId of (data.conflicts[e] || [])) {
+          conflictTotal++;
+          // Keep the conflicting record pending so the next pull overwrites it with the server version
+          markPending(e, conflictId);
+        }
+      }
+      if (conflictTotal > 0) {
+        saveState();
+        setTimeout(() => toast(`⚠ ${conflictTotal} record${conflictTotal !== 1 ? 's' : ''} conflicted — pulling server version…`, true), 1200);
+        // Trigger a pull so the winning server version lands immediately
+        setTimeout(() => pullFromSheets(), 2500);
+      }
     }
   } catch(err) {
     clearTimeout(timeoutId);
@@ -6780,7 +6801,10 @@ function checkAutoReport() {
   if ((Date.now() - last) < ms) return;
 
   const now  = new Date();
-  const d    = buildMonthlyData(now.getFullYear(), now.getMonth() + 1);
+  // Fix C2b/C11: always build the previous *complete* month, never the current partial month.
+  // e.g. if today is 17 Dec, the auto-report covers November, not the incomplete December.
+  const prevMonthDate = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+  const d    = buildMonthlyData(prevMonthDate.getFullYear(), prevMonthDate.getMonth() + 1);
   const html = generateMonthlyReportHTML(d);
   const subject = `NestTrak Auto-Report — ${d.monthName} ${d.year}`;
 
@@ -7006,7 +7030,7 @@ function init() {
         if (navigator.vibrate) navigator.vibrate(60);
         const tray = byId('trays', trayId);
         if (!tray) return;
-        openModal(tray.name || t('tray'), `
+        openModal(esc(tray.name) || t('tray'), `
           <div style="display:flex;flex-direction:column;gap:10px">
             <button class="btn primary" data-act="quick-tray-remove" data-id="${trayId}">Remove</button>
             <button class="btn secondary" data-act="edit-tray" data-id="${trayId}">${t('edit_tray_btn')}</button>

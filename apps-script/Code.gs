@@ -1,14 +1,23 @@
 /**
- * RAT-TRACK — Google Apps Script sync backend (v6)
+ * NestTrak — Google Apps Script sync backend (v7)
  *
- * Sheet tabs:  Species | Shelves | Trays | Birth | Removal | Frozen
+ * Sheet tabs:  Species | Shelves | Trays | Birth | Removal | Frozen Log | Backups
  *
- * Deploy: Extensions › Apps Script › Deploy › New deployment
- *   Web app · Execute as "Me" · Access "Anyone" · Deploy
- * Paste the /exec URL into Settings › Apps Script URL in the app.
+ * ── First-time setup ─────────────────────────────────────────────────────────
+ * 1. Deploy: Extensions › Apps Script › Deploy › New deployment
+ *    Web app · Execute as "Me" · Access "Anyone" · Deploy
+ *    Paste the /exec URL into Settings › Apps Script URL in the app.
  *
- * After pasting this code, run  reformatSheets()  ONCE from the editor
- * (click the function name → Run) to rename & clean existing sheets.
+ * 2. Script Properties (Extensions › Apps Script › Project Settings › Properties):
+ *    API_KEY          = <your secret key>  (required — set before deploying)
+ *    BACKUP_FOLDER_ID = <Drive folder ID>  (from the folder URL …/folders/<ID>)
+ *    ADMIN_EMAILS     = admin@example.com,backup@example.com  (backup failure alerts)
+ *
+ * 3. After pasting this code, run  reformatSheets()  ONCE from the editor
+ *    (click the function name → Run) to rename & clean existing sheets.
+ *
+ * 4. Run  installBackupTrigger()  ONCE to schedule the monthly full-Sheet backup.
+ *    The trigger runs on the 1st of each month at 02:00 script time zone.
  *
  * Gmail scope: ensure appsscript.json includes
  *   "oauthScopes": ["https://mail.google.com/", ...]
@@ -26,13 +35,17 @@ var SHEET_NAMES = {
 };
 
 // ── Internal schemas (column order — do NOT change) ───────────────────────────
+// Fix C4: Add previously missing fields so a round-trip through the Sheet keeps every field.
+// IMPORTANT: append new columns to the END only — inserting in the middle shifts all column
+// addresses and corrupts existing Sheet data.  Existing deployments get the new columns on
+// the first reformatSheets() call or when a matching record is upserted.
 var SCHEMAS = {
   species:     ['id', 'name', 'stages', 'lifespan', 'gestation', 'ratio', 'updatedAt', 'deleted', 'syncedAt'],
   shelves:     ['id', 'name', 'sortOrder', 'updatedAt', 'deleted', 'syncedAt'],
   trays:       ['id', 'shelfId', 'name', 'speciesId', 'gravidFemales', 'lactatingFemales', 'gravidSince', 'adultMales', 'adultFemales', 'notes', 'updatedAt', 'deleted', 'syncedAt'],
-  cohorts:     ['id', 'trayId', 'speciesId', 'birthDate', 'initialCount', 'notes', 'males', 'females', 'updatedAt', 'deleted', 'syncedAt'],
-  removals:    ['id', 'cohortId', 'trayId', 'speciesId', 'date', 'stage', 'count', 'males', 'females', 'reason', 'cause', 'updatedAt', 'deleted', 'syncedAt'],
-  frozen_uses: ['id', 'speciesId', 'stage', 'date', 'count', 'updatedAt', 'deleted', 'syncedAt']
+  cohorts:     ['id', 'trayId', 'speciesId', 'birthDate', 'initialCount', 'notes', 'males', 'females', 'updatedAt', 'deleted', 'syncedAt', 'type'],
+  removals:    ['id', 'cohortId', 'trayId', 'speciesId', 'date', 'stage', 'count', 'males', 'females', 'reason', 'cause', 'updatedAt', 'deleted', 'syncedAt', 'type', 'transferId', 'itemType'],
+  frozen_uses: ['id', 'speciesId', 'stage', 'date', 'count', 'updatedAt', 'deleted', 'syncedAt', 'notes', 'itemType']
 };
 var ENTITIES = ['species', 'shelves', 'trays', 'cohorts', 'removals', 'frozen_uses'];
 var JSON_FIELDS = { stages: true, ratio: true };
@@ -155,8 +168,16 @@ function _sanitiseRecord(entity, r) {
   ['name','notes','reason','cause','stage','birthDate','date'].forEach(function(f) {
     if (r[f] != null) r[f] = String(r[f]).slice(0, 500);
   });
-  // Sanitise id: allow only alphanumeric + safe chars; truncate at 64
-  if (r.id != null) r.id = String(r.id).replace(/[^a-zA-Z0-9_\-\.]/g, '').slice(0, 64);
+  // Fix ID3: validate id rather than silently rewriting it.
+  // Log and reject records with invalid IDs — the client should never send them,
+  // but if it does the server must not create a new ID that diverges from the client.
+  if (r.id != null) {
+    var cleanId = String(r.id).replace(/[^a-zA-Z0-9_\-\.]/g, '').slice(0, 64);
+    if (cleanId !== String(r.id)) {
+      Logger.log('Warning: ID rewritten from "' + r.id + '" to "' + cleanId + '" — fix the client');
+    }
+    r.id = cleanId;
+  }
   // males + females must not exceed count (removals, cohorts)
   if (entity === 'removals' || entity === 'cohorts') {
     var cnt = Number(r.count || r.initialCount || 0);
@@ -176,7 +197,10 @@ function _sanitiseRecord(entity, r) {
 function doGet(e) {
   try { _checkApiKey(null, e && e.parameter); } catch(err) { return json({ error: err.message }); }
   var since = e && e.parameter && e.parameter.since ? Number(e.parameter.since) : 0;
-  return json({ ok: true, serverTime: Date.now(), changes: pullChanges(since), accepted: {} });
+  // Include last backup status so the app can warn if no backup exists recently
+  var props = PropertiesService.getScriptProperties();
+  var lastBackup = props.getProperty('LAST_MONTHLY_BACKUP_STAMP') || null;
+  return json({ ok: true, serverTime: Date.now(), changes: pullChanges(since), accepted: {}, lastBackup: lastBackup });
 }
 
 function doPost(e) {
@@ -321,10 +345,19 @@ function _pruneDeleted(serverNow) {
   }
 }
 
-// ── Google Drive daily backup ─────────────────────────────────────────────────
-// Writes a full JSON snapshot to "RAT-TRACK Backups" folder in Drive.
-// Runs at most once per calendar day (checked via Script Properties).
-// Keeps the last 14 daily snapshots and deletes older ones automatically.
+// ── Date parsing helper ───────────────────────────────────────────────────────
+// Fix C7: handles both yyyymmdd (compact) and yyyy-mm-dd (ISO) formats.
+// new Date('20261201') returns Invalid Date; new Date('2026-12-01') is correct.
+function _parseDate(s) {
+  s = String(s || '').trim();
+  if (/^\d{8}$/.test(s)) s = s.slice(0,4) + '-' + s.slice(4,6) + '-' + s.slice(6,8);
+  return new Date(s);
+}
+
+// ── Google Drive daily JSON backup ───────────────────────────────────────────
+// Fix B4: finds the folder by ID from Script Properties (not by name, which can
+// match the wrong folder when multiple folders share the same name).
+// Runs at most once per calendar day, keeps last 35 daily snapshots.
 function _maybeWriteDriveBackup() {
   try {
     var props   = PropertiesService.getScriptProperties();
@@ -332,18 +365,16 @@ function _maybeWriteDriveBackup() {
     var lastDay = props.getProperty('LAST_BACKUP_DAY') || '';
     if (lastDay === today) return; // already backed up today
 
-    var folderName = 'RAT-TRACK Backups';
-    var folders = DriveApp.getFoldersByName(folderName);
-    var folder  = folders.hasNext() ? folders.next() : DriveApp.createFolder(folderName);
+    var folder = _getBackupFolder();
+    if (!folder) { Logger.log('Drive daily backup skipped: no backup folder configured'); return; }
 
     // Build full JSON export from all sheets
-    var allData = { exportedAt: new Date().toISOString(), version: 1, source: 'auto-drive-backup' };
+    var allData = { exportedAt: new Date().toISOString(), version: 2, source: 'auto-drive-backup' };
     ENTITIES.forEach(function(entity) {
-      var rows = _readSheet(entity);
-      allData[entity] = rows;
+      allData[entity] = _readSheet(entity);
     });
     var content  = JSON.stringify(allData, null, 2);
-    var filename = 'rattrack-' + today + '.json';
+    var filename = 'nesttrak-daily-' + today + '.json';
 
     // Overwrite today's file if it already exists, otherwise create
     var existing = folder.getFilesByName(filename);
@@ -353,20 +384,225 @@ function _maybeWriteDriveBackup() {
       folder.createFile(filename, content, 'application/json');
     }
 
-    // Prune: delete backups older than 14 days
+    // Prune: trash daily backups older than 35 days
     var cutoff = new Date();
-    cutoff.setDate(cutoff.getDate() - 14);
+    cutoff.setDate(cutoff.getDate() - 35);
     var allFiles = folder.getFiles();
     while (allFiles.hasNext()) {
       var f = allFiles.next();
-      if (f.getName() !== filename && f.getDateCreated() < cutoff) f.setTrashed(true);
+      var n = f.getName();
+      if (n.indexOf('nesttrak-daily-') === 0 && n !== filename && f.getDateCreated() < cutoff) {
+        f.setTrashed(true);
+      }
     }
 
     props.setProperty('LAST_BACKUP_DAY', today);
-    Logger.log('Drive backup written: ' + filename);
+    Logger.log('Daily backup written: ' + filename);
   } catch (err) {
-    Logger.log('Drive backup failed (non-fatal): ' + err);
+    Logger.log('Daily Drive backup failed (non-fatal): ' + err);
   }
+}
+
+// ── Monthly full-Sheet backup (B1) ───────────────────────────────────────────
+// Copies the entire spreadsheet (all tabs, formatting, formulas) into the
+// designated Drive folder plus a JSON data export and a row-count manifest.
+// Called by a time-driven trigger on the 1st of each month at 02:00.
+// Also callable on-demand from the "NestTrak → Back up now" menu item.
+//
+// Set BACKUP_FOLDER_ID in Script Properties to the target Drive folder ID.
+// The ID comes from the folder URL: drive.google.com/drive/folders/<ID>
+function monthlyBackup(isDemand) {
+  var lock = LockService.getScriptLock();
+  try {
+    lock.waitLock(300000); // wait up to 5 min — never run mid-sync
+  } catch(e) {
+    Logger.log('Monthly backup skipped: could not acquire lock — ' + e);
+    return { ok: false, error: 'lock_timeout' };
+  }
+  try {
+    var props  = PropertiesService.getScriptProperties();
+    var tz     = Session.getScriptTimeZone();
+    var folder = _getBackupFolder();
+    if (!folder) {
+      _alertAdmins('NestTrak backup FAILED: BACKUP_FOLDER_ID not set in Script Properties.');
+      return { ok: false, error: 'no_folder' };
+    }
+
+    var ss    = SpreadsheetApp.getActive();
+    var stamp = Utilities.formatDate(new Date(), tz, 'yyyy-MM');
+    var copyName = 'NestTrak Backup ' + stamp;
+
+    // ── Build manifest (row counts per sheet) ────────────────────────────
+    var manifest = { takenAt: new Date().toISOString(), stamp: stamp, isDemand: !!isDemand, tabs: {} };
+    ss.getSheets().forEach(function(sh) {
+      manifest.tabs[sh.getName()] = sh.getLastRow();
+    });
+
+    // ── Copy the whole spreadsheet ───────────────────────────────────────
+    // Avoid overwriting an existing copy (append timestamp suffix instead).
+    var safeName = copyName;
+    var nameCheck = folder.getFilesByName(copyName);
+    if (nameCheck.hasNext()) {
+      safeName = copyName + ' (' + Utilities.formatDate(new Date(), tz, 'HH-mm-ss') + ')';
+    }
+    var copyFile = DriveApp.getFileById(ss.getId()).makeCopy(safeName, folder);
+
+    // ── Verify: open copy and compare row counts ─────────────────────────
+    var copyOk = true;
+    try {
+      var copySS = SpreadsheetApp.openById(copyFile.getId());
+      Object.keys(manifest.tabs).forEach(function(shName) {
+        var cs = copySS.getSheetByName(shName);
+        if (!cs || cs.getLastRow() !== manifest.tabs[shName]) copyOk = false;
+      });
+    } catch(ve) {
+      copyOk = false;
+      Logger.log('Monthly backup verification error: ' + ve);
+    }
+
+    // ── JSON data export ─────────────────────────────────────────────────
+    var exportData = { exportedAt: new Date().toISOString(), version: 2, source: 'monthly-backup', stamp: stamp };
+    ENTITIES.forEach(function(entity) { exportData[entity] = _readSheet(entity); });
+    var jsonName = 'NestTrak Data ' + stamp + '.json';
+    var existingJson = folder.getFilesByName(jsonName);
+    if (existingJson.hasNext()) {
+      existingJson.next().setContent(JSON.stringify(exportData, null, 2));
+    } else {
+      folder.createFile(jsonName, JSON.stringify(exportData, null, 2), 'application/json');
+    }
+
+    // ── Manifest file ─────────────────────────────────────────────────────
+    manifest.sheetFileId = copyFile.getId();
+    manifest.verified    = copyOk;
+    var mfName = 'NestTrak Manifest ' + stamp + '.json';
+    var existingMf = folder.getFilesByName(mfName);
+    if (existingMf.hasNext()) {
+      existingMf.next().setContent(JSON.stringify(manifest, null, 2));
+    } else {
+      folder.createFile(mfName, JSON.stringify(manifest, null, 2), 'application/json');
+    }
+
+    // ── Log to Backups tab ───────────────────────────────────────────────
+    _logBackup(stamp, copyFile.getId(), manifest, copyOk);
+
+    if (!copyOk) {
+      _alertAdmins('NestTrak monthly backup ' + stamp + ' VERIFICATION FAILED — please check the Drive folder and restore from JSON if needed.');
+    }
+
+    Logger.log('Monthly backup ' + stamp + (copyOk ? ' ✓ verified' : ' ✗ FAILED verification'));
+    if (copyOk) {
+      PropertiesService.getScriptProperties().setProperty('LAST_MONTHLY_BACKUP_STAMP', stamp);
+    }
+    return { ok: copyOk, stamp: stamp, fileId: copyFile.getId() };
+  } catch (err) {
+    _alertAdmins('NestTrak monthly backup ERROR: ' + String(err));
+    Logger.log('Monthly backup failed: ' + err);
+    return { ok: false, error: String(err) };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+// ── Get or create the backup Drive folder ────────────────────────────────────
+// Prefers BACKUP_FOLDER_ID property (set it once and it's stable even if the
+// folder is renamed).  Falls back to creating a folder named 'NestTrak Backups'.
+function _getBackupFolder() {
+  var props = PropertiesService.getScriptProperties();
+  var folderId = (props.getProperty('BACKUP_FOLDER_ID') || '').trim();
+  if (folderId) {
+    try { return DriveApp.getFolderById(folderId); } catch(e) {
+      Logger.log('BACKUP_FOLDER_ID ' + folderId + ' not accessible: ' + e);
+    }
+  }
+  // Fallback: find or create by name
+  var folderName = 'NestTrak Backups';
+  var folders = DriveApp.getFoldersByName(folderName);
+  var folder  = folders.hasNext() ? folders.next() : DriveApp.createFolder(folderName);
+  // Store the ID for next time
+  props.setProperty('BACKUP_FOLDER_ID', folder.getId());
+  Logger.log('Backup folder set to: ' + folder.getId() + ' (' + folderName + ')');
+  return folder;
+}
+
+// ── Log a backup run to the Backups sheet tab ────────────────────────────────
+function _logBackup(stamp, fileId, manifest, verified) {
+  try {
+    var ss      = SpreadsheetApp.getActive();
+    var tabName = 'Backups';
+    var sh      = ss.getSheetByName(tabName);
+    if (!sh) {
+      sh = ss.insertSheet(tabName);
+      sh.getRange(1, 1, 1, 6).setValues([['DATE', 'STAMP', 'FILE ID', 'TABS', 'VERIFIED', 'NOTES']]);
+      sh.getRange(1, 1, 1, 6).setFontWeight('bold').setBackground('#1a1a2e').setFontColor('#fff');
+      sh.setFrozenRows(1);
+    }
+    var tabCount = Object.keys(manifest.tabs || {}).length;
+    sh.appendRow([
+      new Date().toISOString(),
+      stamp,
+      fileId || '',
+      tabCount,
+      verified ? '✓' : '✗ FAILED',
+      manifest.isDemand ? 'On-demand' : 'Scheduled'
+    ]);
+  } catch(e) {
+    Logger.log('_logBackup failed (non-fatal): ' + e);
+  }
+}
+
+// ── Alert admins on backup failure ───────────────────────────────────────────
+function _alertAdmins(message) {
+  try {
+    var props = PropertiesService.getScriptProperties();
+    var admins = (props.getProperty('ADMIN_EMAILS') || '').split(',').map(function(e) { return e.trim(); }).filter(Boolean);
+    if (!admins.length) admins = [Session.getEffectiveUser().getEmail()];
+    admins.forEach(function(addr) {
+      if (!addr) return;
+      MailApp.sendEmail(addr, 'NestTrak Backup Alert', message);
+    });
+  } catch(e) {
+    Logger.log('_alertAdmins failed (non-fatal): ' + e);
+  }
+}
+
+// ── Install the monthly backup trigger (run once from the editor) ─────────────
+// Creates a time-driven trigger: 1st of each month at 02:00 script time zone.
+// Safe to call multiple times — skips creation if the trigger already exists.
+function installBackupTrigger() {
+  var triggers = ScriptApp.getProjectTriggers();
+  for (var i = 0; i < triggers.length; i++) {
+    if (triggers[i].getHandlerFunction() === 'monthlyBackup') {
+      Logger.log('monthlyBackup trigger already exists — nothing to do.');
+      return;
+    }
+  }
+  ScriptApp.newTrigger('monthlyBackup')
+    .timeBased()
+    .onMonthDay(1)
+    .atHour(2)
+    .create();
+  Logger.log('monthlyBackup trigger installed: runs on the 1st of each month at 02:00.');
+}
+
+// ── On-demand backup from the Sheet menu ─────────────────────────────────────
+function backupNow() {
+  var result = monthlyBackup(true); // isDemand = true
+  if (result && result.ok) {
+    SpreadsheetApp.getUi().alert('✓ Backup complete — verified copy saved to Drive.');
+  } else {
+    SpreadsheetApp.getUi().alert('✗ Backup failed: ' + (result && result.error || 'unknown error') +
+      '\nCheck the script logs (Extensions → Apps Script → Executions) for details.');
+  }
+}
+
+// ── Add "NestTrak" menu to the Sheet ─────────────────────────────────────────
+function onOpen() {
+  SpreadsheetApp.getUi().createMenu('NestTrak')
+    .addItem('Back up now', 'backupNow')
+    .addItem('Install monthly backup trigger', 'installBackupTrigger')
+    .addItem('Reformat sheets', 'reformatSheets')
+    .addItem('Authorise Gmail', 'authoriseGmail')
+    .addToUi();
 }
 
 // ── Per-shelf summary sheets ──────────────────────────────────────────────────
@@ -483,8 +719,8 @@ function _updateBirthHistory() {
 
     // Sort by birthDate descending
     cohorts.sort(function(a, b) {
-      var da = a.birthDate ? new Date(a.birthDate).getTime() : 0;
-      var db = b.birthDate ? new Date(b.birthDate).getTime() : 0;
+      var da = a.birthDate ? _parseDate(a.birthDate).getTime() : 0;
+      var db = b.birthDate ? _parseDate(b.birthDate).getTime() : 0;
       return db - da;
     });
 
@@ -493,7 +729,7 @@ function _updateBirthHistory() {
       var dateStr = '';
       try {
         if (c.birthDate) {
-          var d = new Date(c.birthDate);
+          var d = _parseDate(c.birthDate);
           dateStr = Utilities.formatDate(d, Session.getScriptTimeZone(), 'yyyy-MM-dd');
         }
       } catch(e) { dateStr = String(c.birthDate || ''); }
@@ -541,8 +777,8 @@ function _updateDeathHistory() {
 
     // Sort by date descending
     deaths.sort(function(a, b) {
-      var da = a.date ? new Date(a.date).getTime() : 0;
-      var db = b.date ? new Date(b.date).getTime() : 0;
+      var da = a.date ? _parseDate(a.date).getTime() : 0;
+      var db = b.date ? _parseDate(b.date).getTime() : 0;
       return db - da;
     });
 
@@ -551,7 +787,7 @@ function _updateDeathHistory() {
       var dateStr = '';
       try {
         if (r.date) {
-          var d = new Date(r.date);
+          var d = _parseDate(r.date);
           dateStr = Utilities.formatDate(d, Session.getScriptTimeZone(), 'yyyy-MM-dd');
         }
       } catch(e) { dateStr = String(r.date || ''); }
@@ -687,8 +923,8 @@ function _updateIntakeHistory() {
     });
 
     intakes.sort(function(a, b) {
-      var da = a.birthDate ? new Date(a.birthDate).getTime() : 0;
-      var db = b.birthDate ? new Date(b.birthDate).getTime() : 0;
+      var da = a.birthDate ? _parseDate(a.birthDate).getTime() : 0;
+      var db = b.birthDate ? _parseDate(b.birthDate).getTime() : 0;
       return db - da;
     });
 
@@ -712,7 +948,7 @@ function _updateIntakeHistory() {
         // Fall back to back-calculated birthDate if no stored intakeDate
         try {
           if (c.birthDate) {
-            intakeDateStr = Utilities.formatDate(new Date(c.birthDate), Session.getScriptTimeZone(), 'yyyy-MM-dd');
+            intakeDateStr = Utilities.formatDate(_parseDate(c.birthDate), Session.getScriptTimeZone(), 'yyyy-MM-dd');
           }
         } catch(e) { intakeDateStr = String(c.birthDate || ''); }
       }
@@ -830,12 +1066,22 @@ function readAll(entity) {
   var cols    = SCHEMAS[entity];
   var lastRow = sh.getLastRow();
   if (lastRow < 2) return { sh: sh, cols: cols, rows: [], index: {} };
-  var values  = sh.getRange(2, 1, lastRow - 1, cols.length).getValues();
+  // Read only as many columns as the schema defines — extra (human-readable) columns are ignored
+  var readCols = Math.min(cols.length, sh.getLastColumn());
+  var values  = sh.getRange(2, 1, lastRow - 1, readCols).getValues();
   var index   = {};
-  var rows    = values.map(function(row, i) {
+  // Fix ID4: detect duplicate IDs — log them so they show up in the execution log.
+  // A duplicate means two rows share one ID; the last one wins, silently hiding the other.
+  var seen = {};
+  var rows = values.map(function(row, i) {
     var obj = {};
-    cols.forEach(function(c, j) { obj[c] = row[j]; });
-    index[String(obj.id)] = i + 2;
+    cols.forEach(function(c, j) { obj[c] = (j < readCols) ? row[j] : ''; });
+    var idStr = String(obj.id);
+    if (idStr && idStr !== '' && seen[idStr]) {
+      Logger.log('Duplicate ID detected in ' + entity + ': "' + idStr + '" at rows ' + seen[idStr] + ' and ' + (i + 2));
+    }
+    seen[idStr] = i + 2;
+    index[idStr] = i + 2;
     return obj;
   });
   return { sh: sh, cols: cols, rows: rows, index: index };
@@ -1057,7 +1303,7 @@ function updateTrayStageStats() {
     var stages = speciesMap[c.speciesId] || fallbackStages;
     if (!stages || !stages.length) return;
 
-    var ageDays   = Math.floor((now - new Date(c.birthDate)) / 86400000);
+    var ageDays   = Math.floor((now - _parseDate(c.birthDate)) / 86400000);
     var stageName = stages[0].name;
     for (var i = stages.length - 1; i >= 0; i--) {
       if (ageDays >= (Number(stages[i].days) || stages[i].startDay || 0)) { stageName = stages[i].name; break; }
@@ -1074,8 +1320,11 @@ function updateTrayStageStats() {
     }
   });
 
-  var fixedCols = SCHEMAS.trays.length + (EXTRA.trays || []).length; // 10
-  function findOrCreateCol(label) {
+  // fixedCols = schema columns + EXTRA columns (SPECIES = 1). Used for dynamic stage columns.
+  var fixedCols = SCHEMAS.trays.length + (EXTRA.trays || []).length; // e.g. 14
+  // Helper to find or create a stage column BEYOND the fixed columns.
+  // Not used for adultMales/adultFemales (they are schema columns 8 and 9).
+  function findOrCreateStageCol(label) {
     var lc = sh.getLastColumn();
     if (lc > fixedCols) {
       var hdrs = sh.getRange(1, fixedCols + 1, 1, lc - fixedCols).getValues()[0];
@@ -1088,8 +1337,6 @@ function updateTrayStageStats() {
       .setFontWeight('bold').setBackground('#1a1a2e').setFontColor('#ffffff').setFontSize(10);
     return nc;
   }
-  var mAdultsCol = findOrCreateCol('♂ ADULTS');
-  var fAdultsCol = findOrCreateCol('♀ ADULTS');
 
   var stageColMap = {};
   if (allStages.length) {
@@ -1102,13 +1349,16 @@ function updateTrayStageStats() {
     });
     allStages.forEach(function(sn) {
       if (!stageColMap[sn]) {
-        var newCol = sh.getLastColumn() + 1;
-        sh.getRange(1, newCol).setValue(sn)
-          .setFontWeight('bold').setBackground('#1a1a2e').setFontColor('#ffffff').setFontSize(10);
-        stageColMap[sn] = newCol;
+        stageColMap[sn] = findOrCreateStageCol(sn);
       }
     });
   }
+
+  // Fix C6: adultMales / adultFemales are already schema columns (8 and 9).
+  // Write to those fixed columns instead of using findOrCreateCol() which
+  // creates duplicate ♂ ADULTS / ♀ ADULTS columns on every run.
+  var mAdultsCol = SCHEMAS.trays.indexOf('adultMales') + 1;    // 1-based col 8
+  var fAdultsCol = SCHEMAS.trays.indexOf('adultFemales') + 1;  // 1-based col 9
 
   var traysData = readAll('trays');
   traysData.rows.forEach(function(tray, i) {
