@@ -409,6 +409,11 @@ function stageTiles(c, x) {
   const order = Core.stageOrder(x), last = {}; x.species.forEach(s => { last[x.sp[s.id].last] = 1; });
   return order.map((s, i) => `<div class="tile"><i style="background:${stageColor(i)}"></i><b>${(c.stages[s] || 0) + (last[s] ? c.adults : 0)}</b><span>${esc(tStage(s))}${last[s] ? `<br>♂${c.males} ♀${c.females}` : ''}</span></div>`).join('');
 }
+function stageStrip(c, x) { // one bar for the whole colony; the tiles below it name the colours
+  const order = Core.stageOrder(x), last = {}; x.species.forEach(s => { last[x.sp[s.id].last] = 1; });
+  const v = order.map((s, i) => [s, (c.stages[s] || 0) + (last[s] ? c.adults : 0), i]).filter(q => q[1] > 0); if (!v.length) return '';
+  return `<div class="strip" role="img" aria-label="${esc(v.map(q => `${q[0]} ${q[1]}`).join(', '))}">${v.map(q => `<i style="flex-grow:${q[1]};background:${stageColor(q[2])}"></i>`).join('')}</div>`;
+}
 function renderDashboard() {
   const x = cx(), d = today(), c = Core.census(x, d), pr = Core.pregnancies(x, d), late = pr.filter(p => p.late > 4), due = pr.filter(p => p.late != null && p.late >= -3 && p.late <= 4), un = Core.unreviewed(x), ck = Core.checks(x, d).reduce((n, k) => n + k.items.length, 0), srt = traysToSort();
   const stale = x.trayList.filter(t => { const k = Core.dn(t.lastChecked); return k == null || d - k > 30; }).length, ref = state.held.length;
@@ -427,6 +432,7 @@ function renderDashboard() {
   add(un.length, 'todo-review', L(`${plural(un.length, 'pinky entry', 'pinky entries')} to review`, `${un.length} ಪಿಂಕಿ ದಾಖಲೆ ನೋಡಿ`), L('Born here or bought in?', 'ಇಲ್ಲಿ ಹುಟ್ಟಿದ್ದೋ?'));
   add(ck, 'todo-checks', L(`${plural(ck, 'record', 'records')} to fix`, `${ck} ದಾಖಲೆ ಸರಿಪಡಿಸಿ`), L('Found by the data checks', 'ಪರಿಶೀಲನೆ'));
   add(stale, 'todo-count', L(`${plural(stale, 'tray', 'trays')} not counted in 30 days`, `${stale} ಟ್ರೇ 30 ದಿನದಿಂದ ಎಣಿಸಿಲ್ಲ`), L('Count one whenever you have time', 'ಸಮಯ ಸಿಕ್ಕಾಗ ಎಣಿಸಿ'));
+  const trend = x.cohorts.length ? Core.history(x, d, 8) : [];
   const recs = computeShuffleRecommendations().filter(r => r.from && r.to).slice(0, 5);
   $('#tab-dashboard').innerHTML = `
     <section class="hero"><div><b class="big-n">${Core.fmt(c.confirmed)}</b><span>${L('animals', 'ಪ್ರಾಣಿಗಳು')}</span></div>${c.unsorted ? `<button class="hero-sub" data-act="todo-sort">+ ${Core.fmt(c.unsorted)} ${L('older pups to sort', 'ವಿಂಗಡಿಸಬೇಕು')}</button>` : ''}</section>
@@ -434,7 +440,8 @@ function renderDashboard() {
     <div class="acts-2"><button class="btn" data-act="go-intake">${L('Bought in', 'ಹೊರಗಿನಿಂದ')}</button><button class="btn" data-act="go-count">${L('Count a tray', 'ಟ್ರೇ ಎಣಿಸಿ')}</button><button class="btn" data-act="go-freezer">${L('Use from freezer', 'ಫ್ರೀಜರ್')}</button><button class="btn" data-act="go-room">${L('Room reading', 'ತಾಪಮಾನ')}</button></div>
     ${todo.length ? `<h2 class="section-title">${L('To do today', 'ಇಂದು ಮಾಡಬೇಕಾದ್ದು')}</h2>${todo.join('')}` : ''}
     ${later.length ? `<details class="more-f later" ${$('#tab-dashboard .later')?.open ? 'open' : ''}><summary>${L('Catching up, when there is time', 'ಸಮಯ ಸಿಕ್ಕಾಗ')} · ${later.length}</summary>${later.join('')}</details>` : ''}
-    <h2 class="section-title">${L('In the trays', 'ಟ್ರೇಗಳಲ್ಲಿ')}</h2><div class="tiles">${stageTiles(c, x)}</div>
+    <h2 class="section-title">${L('In the trays', 'ಟ್ರೇಗಳಲ್ಲಿ')}</h2>${stageStrip(c, x)}<div class="tiles">${stageTiles(c, x)}</div>
+    ${trend.length > 1 ? `<div class="card"><h3>${L(`Animals on record, last ${trend.length} weeks`, `ಕಳೆದ ${trend.length} ವಾರಗಳ ಪ್ರಾಣಿಗಳು`)}</h3>${sizeChart(trend, { h: 170 })}<button class="btn block" data-act="see-stats">${L('More charts', 'ಇನ್ನಷ್ಟು ಚಾರ್ಟ್')}</button></div>` : ''}
     ${x.species.length > 1 ? `<div class="card card-flush"><table class="tbl plain"><thead><tr><th>${L('Species', 'ಪ್ರಭೇದ')}</th><th>${L('Adults', 'ಅಡಲ್ಟ್')}</th><th>${L('Young', 'ಮರಿ')}</th><th>${L('To sort', 'ವಿಂಗಡಿಸಿ')}</th></tr></thead><tbody>${x.species.map(s => { const k = Core.census(x, d, t => t.speciesId === s.id); return `<tr><td>${esc(x.sp[s.id].name)}</td><td>${k.adults}</td><td>${k.young}</td><td>${k.unsorted}</td></tr>`; }).join('')}</tbody></table></div>` : ''}
     ${recs.length ? `<h2 class="section-title">${L('Suggested moves', 'ಸಲಹೆಗಳು')}</h2>${recs.map(r => `<button class="row-btn" data-act="rec-move" data-from="${esc(r.from.id)}" data-to="${esc(r.to.id)}" data-sex="${r.sex}" data-n="${r.count}"><b>${esc(r.from.name)} → ${esc(r.to.name)} · ${r.count}${r.sex}</b><span>${r.sex === '♂' ? L('That tray has no male', 'ಆ ಟ್ರೇಯಲ್ಲಿ ಗಂಡು ಇಲ್ಲ') : L('To even out the females', 'ಹೆಣ್ಣುಗಳ ಸಮತೋಲನ')}</span></button>`).join('')}` : ''}`;
 }
@@ -523,9 +530,11 @@ function bringBack(entity, id) {
    ================================================================ */
 function renderFreezer() {
   const x = cx(), d = today(), fz = Core.freezer(x, d - 29, d), m = frozenMap(), order = Core.stageOrder(x), ids = [...m.keys()].sort((a, b) => (a === '') - (b === ''));
+  const past = x.first < 99999 ? Core.history(x, d, 12) : [];
   $('#tab-freezer').innerHTML = `<section class="hero"><div><b class="big-n">${Core.fmt(fz.total)}</b><span>${L('in the freezer', 'ಫ್ರೀಜರ್‌ನಲ್ಲಿ')}</span></div><span class="hero-note">${fz.daysSupply == null ? L('None used in the last 30 days', '30 ದಿನದಲ್ಲಿ ಬಳಕೆ ಇಲ್ಲ') : L(`${fz.use30} used in 30 days · about ${Core.fmt(fz.daysSupply)} days left`, `30 ದಿನದಲ್ಲಿ ${fz.use30} · ಸುಮಾರು ${fz.daysSupply} ದಿನ`)}</span></section>
     ${fz.daysSupply > 180 ? `<p class="hint">${L('That is more than six months of supply. Freezing or breeding less would save space and animals.', 'ಆರು ತಿಂಗಳಿಗಿಂತ ಹೆಚ್ಚು ಸ್ಟಾಕ್ ಇದೆ.')}</p>` : ''}
     <div class="acts-2"><button class="btn" data-act="go-freeze">${L('Freeze from a tray', 'ಟ್ರೇಯಿಂದ ಫ್ರೀಜ್')}</button><button class="btn" data-act="fz-intake">${L('Add from elsewhere', 'ಬೇರೆಡೆಯಿಂದ')}</button></div>
+    ${past.length > 1 ? `<div class="card"><h3>${L(`In the freezer, last ${past.length} weeks`, `ಕಳೆದ ${past.length} ವಾರ ಫ್ರೀಜರ್`)}</h3>${freezerChart(past)}</div>` : ''}
     ${ids.map(id => `<h2 class="section-title">${id ? esc((x.sp[id] || {}).name || id) : L('Species not recorded', 'ಪ್ರಭೇದ ದಾಖಲಾಗಿಲ್ಲ')}</h2><div class="card card-flush">${[...m.get(id)].sort((a, b) => order.indexOf(a[0]) - order.indexOf(b[0])).map(([s, n]) => `<div class="fz-row"><i style="background:${stageColor(Math.max(0, order.indexOf(s)))}"></i><span>${esc(tStage(s))}</span><b>${n}</b>${id ? `<button class="btn sm" data-act="fz-edit" data-stage="${esc(s)}" data-spid="${esc(id)}" data-count="${n}">${L('Correct', 'ತಿದ್ದು')}</button><button class="btn sm primary" data-act="fz-use" data-stage="${esc(s)}" data-spid="${esc(id)}" ${n < 1 ? 'disabled' : ''}>${L('Use', 'ಬಳಸಿ')}</button>` : ''}</div>`).join('')}${id ? '' : `<div class="fz-row"><button class="btn block" data-act="fz-species">${L('Set the species', 'ಪ್ರಭೇದ ಆರಿಸಿ')}</button></div>`}</div>`).join('')}
     <h2 class="section-title">${L('Chicks', 'ಕೋಳಿಮರಿ')}</h2><div class="card card-flush"><div class="fz-row"><span>${L('Chicks', 'ಕೋಳಿಮರಿ')}</span><b>${chicksInFreezer()}</b><button class="btn sm" data-act="fz-chick-intake">+ ${L('Add', 'ಸೇರಿಸಿ')}</button><button class="btn sm primary" data-act="fz-chick-use" ${chicksInFreezer() < 1 ? 'disabled' : ''}>${L('Use', 'ಬಳಸಿ')}</button></div></div>`;
 }
@@ -590,7 +599,7 @@ const ACTIONS = {
   'set-keeper': () => askName(), 'save-keeper': () => { state.meta.keeper = val('keeper'); saveState(); markTabsDirty(); toast(L('Saved', 'ಉಳಿಸಲಾಗಿದೆ')); },
   'todo-deaths': () => openModal(L('Any deaths today?', 'ಇಂದು ಸಾವು ಆಗಿದೆಯೇ?'), `<p>${L('Look in every tray first. “None” is saved too, so that days without deaths can be told apart from days nobody looked.', 'ಮೊದಲು ಎಲ್ಲಾ ಟ್ರೇ ನೋಡಿ. “ಇಲ್ಲ” ಕೂಡ ದಾಖಲಾಗುತ್ತದೆ.')}</p><div class="form-foot two"><button class="btn big" data-act="no-deaths">${L('None today', 'ಇಂದು ಇಲ್ಲ')}</button><button class="btn primary big" data-act="go-died">${L('Record a death', 'ಸಾವು ದಾಖಲಿಸಿ')}</button></div>`),
   'no-deaths': () => { const go = () => act(L('No deaths today, saved', 'ಇಂದು ಸಾವು ಇಲ್ಲ'), () => save('events', { type: 'nodeaths', date: todayISO() })); if (!state.meta.keeper && state.meta.scriptUrl) askName(go); else go(); },
-  'server-help': serverHelp, 'server-status': serverStatus, 'server-probe': async () => { _probed = false; await sync(); if (ready()) { closeModal(); render(); toast(L('The Sheet is up to date', 'ಅಪ್‌ಡೇಟ್ ಆಗಿದೆ')); } else toast(syncError || L('Not updated yet', 'ಇನ್ನೂ ಆಗಿಲ್ಲ'), true); },
+  'see-stats': () => { switchTab('charts'); window.scrollTo(0, 0); }, 'server-help': serverHelp, 'server-status': serverStatus, 'server-probe': async () => { _probed = false; await sync(); if (ready()) { closeModal(); render(); toast(L('The Sheet is up to date', 'ಅಪ್‌ಡೇಟ್ ಆಗಿದೆ')); } else toast(syncError || L('Not updated yet', 'ಇನ್ನೂ ಆಗಿಲ್ಲ'), true); },
   'held': el => answerHeld(Number(el.dataset.n), el.dataset.how), 'use-here': () => oneTab.steal(),
   'both-real': el => act(L('Kept both', 'ಎರಡೂ ಉಳಿದಿವೆ'), () => el.dataset.ids.split(' ').forEach(id => { const r = byId(el.dataset.e, id); r.distinct = true; touch(el.dataset.e, r); })),
   'add-weaner': (el, id) => { const s = byId('species', id); act(L('Weaner stage added', 'ವೀನರ್ ಹಂತ ಸೇರಿಸಲಾಗಿದೆ'), () => { const st = s.stages.slice().sort((a, b) => a.startDay - b.startDay), last = st.pop(); s.stages = st.concat([{ name: 'Weaner', startDay: last.startDay }, { name: last.name, startDay: last.startDay + 21 }]); touch('species', s); }); }

@@ -1,7 +1,7 @@
 /* Service worker — caches the app shell so it opens offline.
    Data itself lives in localStorage; this only caches the static files. */
 const KIND = /trial/i.test(self.location.pathname) ? 'trial-' : ''; // a trial copy never clears the live app's files
-const CACHE = KIND + 'rbm-v201';
+const CACHE = KIND + 'rbm-v202';
 const ASSETS = [
   './',
   './index.html',

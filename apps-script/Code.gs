@@ -1898,6 +1898,34 @@ var Core = (function () {
     x.events.forEach(function (e) { var d = dn(e.date); if (e.type === 'nodeaths' && d >= from && d <= to) s[d] = 1; });
     return { checked: Object.keys(s).length, days: to - from + 1 };
   }
+  // The colony and the freezer at the end of each of the last weeks, with what came in and went out.
+  function history(x, day, weeks, spId) {
+    var f = spId ? function (t) { return t.speciesId === spId; } : null;
+    return weekly(x, day, weeks, spId).filter(function (w) { return w.to >= x.first; }).map(function (w) {
+      var c = census(x, w.to, f); w.day = w.to; w.adults = c.adults; w.young = c.young; w.unsorted = c.unsorted; w.onRecord = c.onRecord; w.freezer = spId ? null : freezer(x, 0, w.to).total; return w;
+    });
+  }
+  // Trays due in each of the next weeks; the first covers today to 6 days ahead.
+  function dueByWeek(x, day, weeks, spId) {
+    var out = []; for (var i = 0; i < weeks; i++) out.push({ from: day + i * 7, to: day + i * 7 + 6, trays: 0, names: [] });
+    pregnancies(x, day).forEach(function (p) { if (p.due == null || p.due < day || (spId && p.tray.speciesId !== spId)) return; var w = out[Math.floor((p.due - day) / 7)]; if (w) { w.trays++; w.names.push(p.tray.name); } });
+    return out;
+  }
+  var INK = { adults: '#257de0', young: '#f47230', unsorted: '#9aa5b1', frozen: '#00b894', used: '#f2a600', died: '#ee7fac', added: '#257de0' };
+  // rows: [label, [ line, line ], text]; a line is a list of [number, colour]. Tables only: mail programs drop SVG.
+  function bars(rows, key) {
+    var max = Math.max.apply(null, [1].concat(rows.map(function (r) { return Math.max.apply(null, r[1].map(function (l) { return sum(l.map(function (p) { return p[0]; })); })); })));
+    var line = function (l) {
+      var left = 100, cells = l.filter(function (p) { return p[0] > 0; }).map(function (p) { var w = Math.min(left, Math.max(1, Math.round(p[0] / max * 100))); left -= w; return w ? '<td width="' + w + '%" bgcolor="' + p[1] + '" style="background:' + p[1] + ';border-right:2px solid #ffffff;font-size:1px;line-height:12px;">&nbsp;</td>' : ''; }).join('');
+      return '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;table-layout:fixed;margin:2px 0;"><tr>' + cells + (left ? '<td width="' + left + '%" style="font-size:1px;line-height:12px;">&nbsp;</td>' : '') + '</tr></table>';
+    };
+    return (key ? '<p style="margin:0 0 6px;font-size:13px;color:#4a5867;">' + key.map(function (k) { return '<span style="white-space:nowrap;margin-right:14px;"><span style="color:' + k[1] + ';font-size:16px;">&#9632;</span> ' + esc(k[0]) + '</span> '; }).join('') + '</p>' : '')
+      + '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;font-size:13px;">' + rows.map(function (r) {
+        return '<tr><td width="24%" style="padding:3px 6px 3px 0;">' + esc(r[0]) + '</td><td style="padding:3px 0;">' + r[1].map(line).join('') + '</td><td width="19%" style="padding:3px 0 3px 8px;text-align:right;white-space:nowrap;">' + esc(r[2]) + '</td></tr>';
+      }).join('') + '</table>';
+  }
+  function sizeBars(h) { return bars(h.map(function (w) { return [nice(w.day), [[[w.adults, INK.adults], [w.young, INK.young], [w.unsorted, INK.unsorted]]], fmt(w.onRecord)]; }), [['Adults', INK.adults], ['Young', INK.young], ['Older pups to sort', INK.unsorted]]); }
+  function flowBars(h) { return bars(h.map(function (w) { return [nice(w.day), [[[w.added, INK.added]], [[w.frozen, INK.frozen], [w.used, INK.used], [w.died, INK.died]]], '+' + fmt(w.added) + ' / −' + fmt(w.frozen + w.used + w.died)]; }), [['Born or brought in', INK.added], ['Frozen', INK.frozen], ['Fed', INK.used], ['Died', INK.died]]); }
   function monthlyReport(D, y, m, today) {
     var x = build(D), r = monthRange(y, m), partial = today != null && today < r[1], to = partial ? today : r[1];
     var name = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'][m - 1] + ' ' + y;
@@ -1922,6 +1950,8 @@ var Core = (function () {
     var lead = 'The colony had ' + fmt(c.confirmed) + ' confirmed animals on ' + nice(to) + (diff == null ? '' : ', ' + (diff === 0 ? 'the same as' : fmt(Math.abs(diff)) + (diff > 0 ? ' more than' : ' fewer than')) + ' at the end of the month before') + '. ' + fmt(all.births) + ' were recorded as born and ' + fmt(all.intakes) + ' as brought in; ' + fmt(all.used + all.frozen) + ' were used or frozen and ' + fmt(all.died) + ' died.';
     var body = '<div style="' + S.sec + '"><p style="margin:0 0 10px;">' + esc(lead) + '</p><p style="margin:0;padding:10px 12px;background:' + (trust.length ? '#fdf3dc' : '#e4f4ea') + ';"><b>' + (trust.length ? 'Read with care: ' : 'Records are complete: ') + '</b>' + esc(trust.length ? trust.join('; ') + '.' : 'every animal is accounted for.') + '</p></div>';
     if (acts.length) body += sec('What needs doing', '<ul style="margin:0;padding-left:20px;">' + acts.map(function (a) { return '<li style="margin:0 0 6px;">' + esc(a) + '</li>'; }).join('') + '</ul>');
+    var hs = history(x, to, 8);
+    if (hs.length > 1) body += sec('Animals on record, last ' + hs.length + ' weeks', sizeBars(hs) + note('Each bar is the last day of a week. Adults before a tray was first counted are worked back from later changes.')) + sec('In and out, week by week', flowBars(hs) + note('Upper bar: animals added. Lower bar: animals taken out. Moves between trays are left out.'));
     var many = sps.length > 1, cols = many ? each.concat([all]) : [all], heads = many ? sps.map(function (s) { return x.sp[s.id].name; }).concat(['Total']) : ['Animals'];
     body += sec('Animals in and out', table([''].concat(heads), ledgerRows(cols)) + note('Counts every animal on record, including ' + fmt(c.unsorted) + ' older pups not yet sorted.' + (all.preRecords ? ' Records began on ' + nice(x.first) + ', so the starting number is an estimate.' : '')));
     var so = stageOrder(x), sr = so.map(function (s) { return [s].concat(cols.map(function (k) { return fmt((k.close.stages[s] || 0) + (sps.some(function (p) { return x.sp[p.id].last === s; }) ? k.close.adults : 0)); })); });
@@ -1937,8 +1967,8 @@ var Core = (function () {
     body += sec('Freezer', table(['', 'Animals'], [['At the start', fmt(fz.opening)], ['Frozen from trays', '+' + fmt(fz.inTrays)], ['Added directly', '+' + fmt(fz.inDirect)], ['Taken out', '−' + fmt(fz.out)], Object.assign(['At the end', fmt(fz.total)], { bold: 1 })]) + '<div style="height:12px"></div>' + table(['In stock now', 'Animals'], fr.concat(fz.chicks ? [['Chicks (counted separately)', fmt(fz.chicks)]] : [])) + note((fz.daysSupply == null ? 'Nothing was taken out in the last 30 days.' : 'About ' + fmt(fz.daysSupply) + ' days of supply at the last 30 days’ rate.') + (fz.oldest != null ? ' Oldest stock: ' + nice(fz.oldest) + ', if the oldest is used first.' : '')));
     var fc = forecast(x, to, { weeks: 4, runs: 200 });
     if (fc) body += sec('Young stock, next 4 weeks', table(['Week of', 'Most likely', 'Likely range'], fc.slice(1).map(function (p) { return [nice(p.day), fmt(p.mid), fmt(p.lo) + '–' + fmt(p.hi)]; })) + note('Assumes that recent weeks continue. Pups under the adult age only.'));
-    var sh = x.shelfList.slice().sort(function (a, b) { return num(a.sortOrder) - num(b.sortOrder); }).map(function (s) { var k = census(x, to, function (t) { return t.shelfId === s.id; }); return [s.name, k.occupied + '/' + k.trays, fmt(k.adults), fmt(k.young), fmt(k.unsorted)]; });
-    body += sec('By shelf', table(['Shelf', 'In use', 'Adults', 'Young', 'To sort'], sh));
+    var sh = x.shelfList.slice().sort(function (a, b) { return num(a.sortOrder) - num(b.sortOrder); }).map(function (s) { var k = census(x, to, function (t) { return t.shelfId === s.id; }); var o = [s.name, k.occupied + '/' + k.trays, fmt(k.adults), fmt(k.young), fmt(k.unsorted)]; o.bar = [s.name, [[[k.adults, INK.adults], [k.young, INK.young], [k.unsorted, INK.unsorted]]], fmt(k.onRecord)]; return o; });
+    if (sh.length) body += sec('By shelf', bars(sh.map(function (o) { return o.bar; }), [['Adults', INK.adults], ['Young', INK.young], ['Older pups to sort', INK.unsorted]]) + '<div style="height:12px"></div>' + table(['Shelf', 'In use', 'Adults', 'Young', 'To sort'], sh));
     if (ck.length) body += sec('Data checks', table(['Check', 'Records'], ck.map(function (k) { return [k.label, String(k.items.length)]; })));
     return { subject: 'Colony report — ' + name + (partial ? ' (so far)' : ''), html: shell('Colony report', name + (partial ? ', up to ' + nice(to) : ''), body, 'RAT-TRACK. Numbers come from the records entered in the app.'), text: lead + (acts.length ? '\n\nWhat needs doing:\n- ' + acts.join('\n- ') : ''), balanced: all.balanced, ledger: all };
   }
@@ -1947,6 +1977,7 @@ var Core = (function () {
     var x = build(D), L = ledger(x, day - 6, day), pg = pregnancies(x, day), due = pg.filter(function (p) { return p.late != null && p.late <= 0 && p.late > -8; }), late = pg.filter(function (p) { return p.late > 4; }), un = unreviewed(x), fz = freezer(x, day - 6, day);
     var sorted = x.trayList.map(function (t) { return { t: t, c: trayCensus(x, t, day) }; }).filter(function (o) { return o.c.unsorted; }).sort(function (a, b) { return b.c.unsorted - a.c.unsorted; });
     var body = sec('This week', table(['', ''], [['Confirmed animals', fmt(L.close.confirmed)], ['Born / brought in', fmt(L.births) + ' / ' + fmt(L.intakes)], ['Used / frozen', fmt(L.used) + ' / ' + fmt(L.frozen)], ['Died', fmt(L.died)], ['Days checked for deaths', deathDays(x, day - 6, day).checked + ' of 7'], ['Freezer stock', fmt(fz.total)]]));
+    var hs = history(x, day, 8); if (hs.length > 1) body += sec('Animals on record', sizeBars(hs)) + sec('In and out, week by week', flowBars(hs) + note('Upper bar: added. Lower bar: taken out.'));
     body += sec('Due in the next 7 days', due.length ? table(['Tray', 'Due'], due.map(function (p) { return [p.tray.name, nice(p.due)]; })) : '<p style="margin:0;">Nothing is due.</p>');
     var todo = []; if (late.length) todo.push(['Pregnancies past due', late.length + ' trays']); if (sorted.length) todo.push(['Older pups to sort', fmt(L.close.unsorted) + ' in ' + sorted.length + ' trays']); if (un.length) todo.push(['Pinky entries to review', String(un.length)]);
     if (todo.length) body += sec('Waiting', table(['', ''], todo) + (sorted.length ? note('Start with trays ' + sorted.slice(0, 8).map(function (o) { return o.t.name + ' (' + o.c.unsorted + ')'; }).join(', ') + '.') : ''));
@@ -1954,10 +1985,10 @@ var Core = (function () {
   }
 
   function annualReport(D, y, today) {
-    var x = build(D), rows = [], T = { b: 0, i: 0, u: 0, f: 0, d: 0 };
-    for (var m = 1; m <= 12; m++) { var r = monthRange(y, m); if (r[1] < x.first || r[0] > today) continue; var L = ledger(x, r[0], Math.min(r[1], today)); T.b += L.births; T.i += L.intakes; T.u += L.used; T.f += L.frozen; T.d += L.died; rows.push([MON[m - 1], fmt(L.births), fmt(L.intakes), fmt(L.used), fmt(L.frozen), fmt(L.died), fmt(L.close.confirmed)]); }
+    var x = build(D), rows = [], hb = [], T = { b: 0, i: 0, u: 0, f: 0, d: 0 };
+    for (var m = 1; m <= 12; m++) { var r = monthRange(y, m); if (r[1] < x.first || r[0] > today) continue; var L = ledger(x, r[0], Math.min(r[1], today)); T.b += L.births; T.i += L.intakes; T.u += L.used; T.f += L.frozen; T.d += L.died; rows.push([MON[m - 1], fmt(L.births), fmt(L.intakes), fmt(L.used), fmt(L.frozen), fmt(L.died), fmt(L.close.confirmed)]); hb.push({ label: MON[m - 1], added: L.births + L.intakes, frozen: L.frozen, used: L.used, died: L.died, alive: L.close.confirmed }); }
     var t = ['Year', fmt(T.b), fmt(T.i), fmt(T.u), fmt(T.f), fmt(T.d), '']; t.bold = 1; rows.push(t);
-    return { subject: 'Colony report — ' + y, html: shell('Colony report', String(y), sec('Month by month', '<div style="overflow-x:auto">' + table(['', 'Born', 'In', 'Used', 'Frozen', 'Died', 'Alive'], rows) + '</div>' + note('“Alive” is confirmed animals at the end of each month. Months without records are left out.')), 'RAT-TRACK yearly summary.'), text: 'Colony report ' + y };
+    return { subject: 'Colony report — ' + y, html: shell('Colony report', String(y), sec('Confirmed animals at the end of each month', bars(hb.map(function (h) { return [h.label, [[[h.alive, INK.adults]]], fmt(h.alive)]; }))) + sec('In and out each month', bars(hb.map(function (h) { return [h.label, [[[h.added, INK.added]], [[h.frozen, INK.frozen], [h.used, INK.used], [h.died, INK.died]]], '+' + fmt(h.added) + ' / −' + fmt(h.frozen + h.used + h.died)]; }), [['Born or brought in', INK.added], ['Frozen', INK.frozen], ['Fed', INK.used], ['Died', INK.died]])) + sec('Month by month', '<div style="overflow-x:auto">' + table(['', 'Born', 'In', 'Used', 'Frozen', 'Died', 'Alive'], rows) + '</div>' + note('“Alive” is confirmed animals at the end of each month. Months without records are left out.')), 'RAT-TRACK yearly summary.'), text: 'Colony report ' + y };
   }
 
   /* ---------- research export: tidy tables, one row per thing ---------- */
@@ -1995,7 +2026,7 @@ var Core = (function () {
   ];
   function csv(rows) { return rows.map(function (r) { return r.map(function (v) { v = v == null ? '' : String(v); if (/^[=+@\t\r]/.test(v) || (/^-/.test(v) && isNaN(v))) v = "'" + v; return /[",\n\r]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }).join(','); }).join('\n'); }
 
-  return { same: same, deathDays: deathDays, d10: d10, dn: dn, fromDn: fromDn, nice: nice, num: num, esc: esc, title: title, fmt: fmt, INTERNAL: INTERNAL, USED: USED, isChick: isChick, kind: kind, build: build, stageAt: stageAt, cohortNet: cohortNet, trayCensus: trayCensus, census: census, ledger: ledger, freezer: freezer, pregnancies: pregnancies, unreviewed: unreviewed, litters: litters, checks: checks, litterStats: litterStats, compare: compare, traysNeeded: traysNeeded, FROZEN: FROZEN, fate: fate, control: control, weekly: weekly, forecast: forecast, backtest: backtest, stageOrder: stageOrder, monthRange: monthRange, monthlyReport: monthlyReport, weeklyDigest: weeklyDigest, annualReport: annualReport, research: research, csv: csv };
+  return { history: history, dueByWeek: dueByWeek, same: same, deathDays: deathDays, d10: d10, dn: dn, fromDn: fromDn, nice: nice, num: num, esc: esc, title: title, fmt: fmt, INTERNAL: INTERNAL, USED: USED, isChick: isChick, kind: kind, build: build, stageAt: stageAt, cohortNet: cohortNet, trayCensus: trayCensus, census: census, ledger: ledger, freezer: freezer, pregnancies: pregnancies, unreviewed: unreviewed, litters: litters, checks: checks, litterStats: litterStats, compare: compare, traysNeeded: traysNeeded, FROZEN: FROZEN, fate: fate, control: control, weekly: weekly, forecast: forecast, backtest: backtest, stageOrder: stageOrder, monthRange: monthRange, monthlyReport: monthlyReport, weeklyDigest: weeklyDigest, annualReport: annualReport, research: research, csv: csv };
 })();
 if (typeof module !== 'undefined') module.exports = Core;
 // ==== CORE END ====
