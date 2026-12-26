@@ -8,13 +8,12 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <link rel="apple-touch-icon" href="icons/icon.png" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'none'; img-src 'self' data: blob:; connect-src 'self' https://script.google.com https://script.googleusercontent.com; object-src 'none'; base-uri 'none'; form-action 'none'" />
+  <meta name="referrer" content="no-referrer" />
   <title>RAT-TRACK</title>
   <link rel="manifest" href="manifest.webmanifest" />
   <link rel="icon" href="icons/icon.png" type="image/png" />
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Noto+Sans+Kannada:wght@400;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="css/styles.css?v=197" />
+  <link rel="stylesheet" href="css/styles.css?v=201" />
 </head>
 <body>
   <header class="topbar">
@@ -49,17 +48,7 @@
 
   <div id="pending-banner" class="pending-banner" hidden>
     <span id="pending-banner-text"></span>
-    <button class="pending-sync-btn" data-act="upload-changes">Upload changes</button>
-  </div>
-
-  <div class="tabs-wrap">
-    <nav class="tabs" role="tablist">
-      <button class="tab active" data-tab="dashboard" role="tab">Dashboard</button>
-      <button class="tab" data-tab="trays" role="tab">Trays</button>
-      <button class="tab" data-tab="charts" role="tab">Charts</button>
-      <button class="tab" data-tab="freezer" role="tab">Freezer</button>
-      <button class="tab tab-more" id="tab-more-btn" role="button" aria-haspopup="true">More ···</button>
-    </nav>
+    <button class="pending-sync-btn" data-act="upload-changes" data-i18n="send_now">Send now</button>
   </div>
 
   <main id="app">
@@ -74,10 +63,18 @@
     <section id="tab-reports" class="panel"></section>
   </main>
 
+  <nav class="tabs" aria-label="Main">
+    <button class="tab active" data-tab="dashboard"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 11l9-8 9 8v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg><span>Home</span></button>
+    <button class="tab" data-tab="trays"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 5h18v5H3zM3 14h18v5H3zM10 7.500h4M10 16.500h4"/></svg><span>Trays</span></button>
+    <button class="tab" data-tab="freezer"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2v20M4 6.500l16 11M20 6.500l-16 11"/></svg><span>Freezer</span></button>
+    <button class="tab" data-tab="reports"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6v20h12V6zM9 12h6M9 16h6"/></svg><span>Reports</span></button>
+    <button class="tab tab-more" id="tab-more-btn" aria-haspopup="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h.01M12 12h.01M19 12h.01"/></svg><span>More</span></button>
+  </nav>
+
   <!-- Modal host -->
   <div id="modal-root" class="modal-root" hidden>
     <div class="modal-backdrop" data-close></div>
-    <div class="modal" role="dialog" aria-modal="true">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
       <div class="modal-head">
         <h3 id="modal-title">Title</h3>
         <button class="icon-btn" data-close aria-label="Close">✕</button>
@@ -86,7 +83,7 @@
     </div>
   </div>
 
-  <div id="toast" class="toast" hidden></div>
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
   <!-- Language picker — shown on first open if rbm.lang is not set -->
   <div id="lang-picker" class="lang-picker-screen" hidden>
@@ -97,11 +94,11 @@
       <div class="lang-picker-rule"></div>
       <p class="lang-picker-prompt">Choose your language · ನಿಮ್ಮ ಭಾಷೆ ಆಯ್ಕೆ ಮಾಡಿ</p>
       <div class="lang-picker-btns">
-        <button class="lang-btn" onclick="selectLang('en')">
+        <button class="lang-btn" data-act="lang" data-lang="en">
           <span class="lang-btn-name">English</span>
           <span class="lang-btn-sub">Continue in English</span>
         </button>
-        <button class="lang-btn" onclick="selectLang('kn')">
+        <button class="lang-btn" data-act="lang" data-lang="kn">
           <span class="lang-btn-name">ಕನ್ನಡ</span>
           <span class="lang-btn-sub">ಕನ್ನಡದಲ್ಲಿ ಮುಂದುವರಿಸಿ</span>
         </button>
@@ -116,11 +113,11 @@
       <div class="more-sheet-handle"></div>
       <p class="more-sheet-label">More sections</p>
       <div class="more-sheet-grid">
-        <button class="more-item" data-tab="reports">
+        <button class="more-item" data-tab="charts">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
             <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><line x1="10" y1="9" x2="8" y2="9"/>
           </svg>
-          <span>Reports</span>
+          <span>Statistics</span>
         </button>
         <button class="more-item" data-tab="calendar">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
@@ -150,7 +147,11 @@
     </div>
   </div>
 
-  <script src="js/i18n.js?v=197"></script>
-  <script src="js/app.js?v=197"></script>
+  <script src="js/i18n.js?v=201"></script>
+  <script src="js/core.js?v=201"></script>
+  <script src="js/app.js?v=201"></script>
+  <script src="js/sync.js?v=201"></script>
+  <script src="js/flows.js?v=201"></script>
+  <script src="js/insights.js?v=201"></script>
 </body>
 </html>

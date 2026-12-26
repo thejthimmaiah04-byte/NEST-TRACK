@@ -6,3 +6,6 @@ Thumbs.db
 .vscode/
 .idea/
 .claude/
+
+# Private: audits describe weaknesses and colony data; this repo is public
+docs/

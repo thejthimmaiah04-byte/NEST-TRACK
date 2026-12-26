@@ -20,15 +20,13 @@ life-stage (**Pinky → Fuzzy → Hopper → Adult**, fully configurable per spe
 
 ## Quick look
 
-| Tab | What it's for |
+| Screen | What it's for |
 |-----|----------------|
-| **Dashboard** | Current totals per stage + a weekly forecast chart. |
-| **Trays** | Your shelves and trays. Tap a tray to add litters or log removals. |
-| **Species** | Define species and the age (in days) each stage begins. |
-| **Settings** | Connect the Google Sheet, sync status, backups. |
-
-The app ships with one example Species (Mouse), one Shelf, and one Tray so it isn't blank
-on first run. Edit or delete them freely.
+| **Home** | Record a litter, removal, death or move; see what needs doing. |
+| **Trays** | Shelves and trays. Tap a tray for its history and actions. |
+| **Freezer** | Stock, use, and days of supply. |
+| **Reports** | Monthly report, e-mail, data checks, spreadsheet export. |
+| **More** | Statistics, calendar, maturity, species, settings. |
 
 ---
 
@@ -70,6 +68,12 @@ This is what lets data live in a Sheet and sync across devices. ~5 minutes, one 
 
 > Keep this URL. You'll paste it into the app's **Settings** tab.
 
+After deploying, reload the Sheet and use the **NestTrak** menu: choose the backup folder, choose who gets reports, then run setup.
+
+**For developers:** all counting is in `js/core.js` and all sending in `js/sync.js`. After a change run
+`node tools/build.js` (copies the counting code into `Code.gs` and checks the version number) and
+`node tools/test.js` (runs the app and `Code.gs` against a simulated Sheet, with several phones at once).
+
 **If you ever change `Code.gs`,** redeploy with **Deploy ▸ Manage deployments ▸ ✎ Edit ▸
 Version: New version ▸ Deploy** so the URL stays the same.
 
@@ -94,7 +98,7 @@ Open that URL on any device. On a phone you can **"Add to Home Screen"** to use 
 ## Part C — Connect the app to your Sheet
 
 1. Open your live app (or the local one).
-2. Go to the **Settings** tab.
+2. Go to **More ▸ Settings**.
 3. Paste the **Web app URL** from Part A into **Apps Script Web App URL** and click **Save URL**.
 4. It will sync immediately. The dot in the top-right shows status:
 
@@ -127,14 +131,16 @@ at a time and moves to the next automatically as it ages.
 **"Right now" counts** = for each litter, `startingCount − everything removed so far`,
 grouped by stage. Stages with the same name across species are summed together.
 
-**Forecast** = for each future week, the app recomputes every litter's stage on that date
-and re-totals. It projects your **current** animals forward (it assumes no further
-removals), so you can see, e.g., *"these 40 hoppers become 40 adults in ~10 days."*
+**Forecast** = ages the animals on record and adds expected births and removals based on
+recent weeks. It is a rough guide only.
 
-**Offline & sync** = every change is written to the device (`localStorage`) instantly and
-added to a queue. When online with a URL set, the app pushes queued changes and pulls
-others' changes in one request. Conflicts resolve **last-write-wins** by timestamp. The
-app shell itself is cached by a service worker, so it opens with no network.
+**Offline & sync** = each thing you do (a litter, a move, a count) is saved on the phone as one
+package and sent by itself. A package says what changed ("2 fewer females"), not what the whole
+record looks like, so two phones can work on the same tray. The Sheet checks each package and
+saves it completely or not at all. If it cannot be saved, the app asks a plain question on Home;
+nothing is dropped silently. Every change is kept in the Sheet's **Log** tab.
+
+**Only one browser tab** can record at a time.
 
 ---
 
@@ -155,9 +161,10 @@ species entirely — the whole app recalculates from whatever you define.
 
 ## Backups
 
-**Settings ▸ Export JSON** downloads a full copy of everything on the device. **Import
-JSON** restores it. This is separate from the Google Sheet, which is itself a live,
-human-readable backup you can open any time.
+After setup the Sheet saves a checked copy to your Drive folder every night (kept 35 days) and every
+month (kept). To go back, use **NestTrak menu ▸ Restore a backup** in the Sheet. For a copy under a
+second Google account see [`apps-script/SecondBackup.gs`](apps-script/SecondBackup.gs).
+**More ▸ Settings ▸ Export JSON** saves this phone's copy.
 
 ---
 
@@ -166,9 +173,9 @@ human-readable backup you can open any time.
 - **"Sync failed"** — Re-check the URL ends in `/exec`. Make sure the deployment's *Who has
   access* is **Anyone**. If you edited `Code.gs`, redeploy a **New version**.
 - **Nothing appears on a second device** — confirm both use the exact same URL and are
-  online; press **Sync now** in Settings.
-- **Changed the app files but the live site looks old** — the service worker caches the
-  shell; refresh twice, or bump `CACHE` version in `sw.js` before deploying.
+  online; press **Send and fetch now** in Settings.
+- **Changed the app files but the live site looks old** — every release needs a new version number
+  in `js/sync.js`, `sw.js` and `index.html`; `node tools/build.js` checks this.
 - **Numbers look wrong** — check the litter's birth date and the species' stage day-ranges
   under the **Species** tab.
 
@@ -176,6 +183,6 @@ human-readable backup you can open any time.
 
 ## Privacy note
 
-Your Google Sheet and its Apps Script URL are yours. The app talks only to that URL. Treat
-the `/exec` URL like a password — anyone with it can read/write your breeding data — so
-share it only with people who should have access, and don't publish it.
+Your Google Sheet and its Apps Script URL are yours, and the app talks only to that URL. The Sheet
+accepts only requests signed with your key. Keep the key private and give each phone its own
+(NestTrak menu ▸ Add a device), so a lost phone can be blocked.
