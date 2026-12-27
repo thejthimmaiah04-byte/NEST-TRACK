@@ -81,14 +81,15 @@ function phone(srv, name, o = {}) {
     localStorage: { getItem: k => store[k] ?? null, setItem: (k, v) => { store[k] = String(v); }, removeItem: k => { delete store[k]; } }, navigator: { get onLine() { return net.on; } }, history: { pushState() { }, replaceState() { }, back() { } }, location: { hash: '', origin: '', pathname: '' }, addEventListener() { },
     fetch: async (u, i) => { if (!net.on) throw new TypeError('Failed to fetch'); if (!i || i.method !== 'POST') return { ok: true, json: async () => JSON.parse(srv.G.doGet({ parameter: {} }).t) }; net.sent++; const t = srv.raw(i.body); if (net.beforeReply) await net.beforeReply(); if (net.dropReply) { net.dropReply = false; throw new TypeError('Failed to fetch'); } return { ok: true, status: 200, json: async () => JSON.parse(t) }; }
   };
+  const idb = o.idb || {}; C.__idb = idb; C.__idbPut = (k, v, f) => { idb[k] = v; if (f) f(); };
   C.window = C; store['rbm.lang'] = 'en'; vm.createContext(C);
-  ['i18n', 'core', 'app', 'sync', 'flows', 'insights'].forEach(f => vm.runInContext(fs.readFileSync(path.join(__dirname, '../js', f + '.js'), 'utf8'), C, { filename: f + '.js' }));
+  ['i18n', 'core', 'app', 'send', 'sync', 'flows', 'insights'].forEach(f => vm.runInContext(fs.readFileSync(path.join(__dirname, '../js', f + '.js'), 'utf8'), C, { filename: f + '.js' }));
   const run = s => vm.runInContext(s, C);
   C.__open = (t, h, mount) => { title = t; html = h; btn = el(); els['#modal-root'] ||= el(); els['#modal-root'].hidden = false; if (els['#amount']) els['#amount'].dataset = {}; const r = el(); r.querySelector = q; if (mount) mount(r); }; C.__close = () => { q('#modal-root').hidden = true; btn = null; }; C.__toast = (m, e, u) => toasts.push({ m, e, u });
-  run('openModal = __open; closeModal = __close; toast = __toast; render = () => {}; renderSync = () => {}; scheduleVersionSnapshot = () => {}; idbPut = () => {}; idbGet = async () => null; loadState(); ENTITIES.forEach(e => state[e].forEach(plainDates)); resetShadow(); _apiKey = "' + (o.key || 'k') + '";');
+  run('openModal = __open; closeModal = __close; toast = __toast; render = () => {}; renderSync = () => {}; scheduleVersionSnapshot = () => {}; idbPut = __idbPut; idbGet = async () => null; _later = () => _saveFull(); pickState(_parse(_lsGet(LS_KEY)), _parse(__idb.main), _parse(_lsGet(LS_WAIT))); ENTITIES.forEach(e => state[e].forEach(plainDates)); resetShadow(); _apiKey = "' + (o.key || 'k') + '";');
   run(`state.meta.scriptUrl = 'http://x/exec'; state.meta.keeper = state.meta.keeper || '${name}';`);
   const P = {
-    name, net, C, run, store, inp, toasts, skew, el: s => els[s], title: () => title, html: () => html, save: () => btn && btn.onclick && btn.onclick(), sync: () => run('sync()'), get state() { return run('state'); },
+    name, net, C, run, store, idb, inp, toasts, skew, el: s => els[s], title: () => title, html: () => html, save: () => btn && btn.onclick && btn.onclick(), sync: () => run('sync()'), get state() { return run('state'); },
     fill: v => { Object.keys(inp).forEach(k => delete inp[k]); Object.assign(inp, v); },
     rec: (e, id) => run('byId')(e, id), last: () => toasts[toasts.length - 1],
     today: () => run('todayISO()'), buckets: t => run('buckets')(t),
@@ -101,4 +102,10 @@ function phone(srv, name, o = {}) {
   };
   return P;
 }
-module.exports = { server, phone };
+// The service worker of a closed app: it has only the phone's IndexedDB and the network.
+function worker(srv, p) {
+  const C = { console, crypto: cr.webcrypto, TextEncoder, URL, Date, setTimeout, self: { location: { pathname: '/', origin: '' }, addEventListener() { } }, fetch: async (u, i) => { if (!p.net.on) throw new TypeError('Failed to fetch'); const t = srv.raw(i.body); if (p.net.dropReply) { p.net.dropReply = false; throw new TypeError('Failed to fetch'); } return { ok: true, json: async () => JSON.parse(t) }; } };
+  vm.createContext(C); C.importScripts = f => vm.runInContext(fs.readFileSync(path.join(__dirname, '..', f), 'utf8'), C); vm.runInContext(fs.readFileSync(path.join(__dirname, '../sw.js'), 'utf8'), C);
+  C.readDB = async (store, k) => store === 'keys' ? 'k' : p.idb[k]; return () => vm.runInContext('sendWaiting()', C);
+}
+module.exports = { server, phone, worker };

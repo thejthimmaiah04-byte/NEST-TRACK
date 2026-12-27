@@ -79,14 +79,12 @@ function _todayKey() {
 
 function scheduleVersionSnapshot(label) {
   clearTimeout(_snapshotTimer);
-  _snapshotTimer = setTimeout(() => _commitSnapshot(label), 1500);
+  _snapshotTimer = setTimeout(() => _commitSnapshot(label), 5000);
 }
 
 function _commitSnapshot(label) {
   _snapshotTimer = null;
-  let raw;
-  try { raw = localStorage.getItem(LS_KEY); } catch(e) {}
-  if (!raw) return;
+  const raw = JSON.stringify(state);
   const dateKey = _todayKey();
   const entry = { dateKey, savedAt: Date.now(), label: label || 'change', state: raw };
   _openIDB().then(db => {
@@ -139,10 +137,11 @@ function renderVersionHistory() {
     req.onerror = () => { container.innerHTML = '<p class="small muted">Could not load history.</p>'; };
   }).catch(() => { container.innerHTML = '<p class="small muted">IndexedDB unavailable.</p>'; });
 }
-function idbPut(key, value) {
+function idbPut(key, value, done) {
   _openIDB().then(db => {
     const tx = db.transaction(IDB_STORE, 'readwrite');
     tx.objectStore(IDB_STORE).put(value, key);
+    if (done) tx.oncomplete = done;
   }).catch(() => {});
 }
 function idbGet(key) {
@@ -219,8 +218,8 @@ let state = {
   outbox: [], held: []  // see sync.js
 };
 
-function _applyRaw(raw) {
-  const p = JSON.parse(raw);
+const _applyRaw = raw => _applyState(JSON.parse(raw));
+function _applyState(p) {
   state = Object.assign(state, p);
   dropIndex();
   for (const e of ENTITIES) state[e] = state[e] || [];
@@ -233,47 +232,60 @@ function _applyRaw(raw) {
   }
 }
 
-function loadState() {
-  try {
-    const raw = localStorage.getItem(LS_KEY);
-    if (raw) {
-      _applyRaw(raw);
-      idbPut('main', raw); // keep IDB in sync with localStorage
-    } else {
-      // localStorage empty — attempt async recovery from IndexedDB
-      idbGet('main').then(saved => {
-        if (saved) {
-          try {
-            _applyRaw(saved);
-            localStorage.setItem(LS_KEY, saved); // restore LS from IDB
-            toast('⚠ Restored from IndexedDB backup — data recovered', true);
-            render();
-            return;
-          } catch(e2) { console.warn('IDB restore failed', e2); }
-        }
-        // Nothing in IDB either — check if we have a saved scriptUrl to auto-restore from Sheets
-        const savedUrl = localStorage.getItem(LS_SCRIPT_URL_KEY) || '';
-        if (savedUrl) {
-          state.meta.scriptUrl = savedUrl;
-          // lastSync stays 0 → init() will do a full pull from Sheets automatically
-        }
-      });
-    }
-  } catch(e) { console.warn('load failed', e); }
+/* ── How entries are kept on the phone ─────────────────────────────────────── *
+ * LS_WAIT  small and written at once, before the screen says "saved": entries not yet in the Sheet.
+ * IDB main the full copy, written a moment later (plenty of room).
+ * LS_KEY   a second full copy while it is small enough to fit.
+ * Each write raises state.n, so at start the newest readable copy wins and waiting entries go back on top. */
+const LS_WAIT = 'rbm.wait' + TRIAL, LS_MAX = 2000000;
+let _fullTimer = null, _idbGood = false;
+const _parse = raw => { try { const p = JSON.parse(raw); return p && typeof p === 'object' ? p : null; } catch { return null; } };
+const _lsGet = k => { try { return localStorage.getItem(k); } catch { return null; } };
+const _lsPut = (k, v) => { try { localStorage.setItem(k, v); return true; } catch { return false; } };
+
+async function loadState() {
+  const raw = _lsGet(LS_KEY), a = _parse(raw), w = _parse(_lsGet(LS_WAIT)); let b = null;
+  if (!a || (w && w.n > (a.n || 0))) b = _parse(await idbGet('main')); // usually not needed, so the app opens at once
+  if (raw && !a) _lsPut(LS_KEY + '.damaged', raw);
+  pickState(a, b, w);
+  if (a || b) _saveFull(); // never write an empty copy over one that could not be read just now
+}
+function pickState(a, b, w) {
+  const best = [a, b].filter(Boolean).sort((p, q) => (q.n || 0) - (p.n || 0))[0];
+  if (best) _applyState(best);
+  if (w && Array.isArray(w.outbox) && (!best || w.n > (best.n || 0))) { // stopped between the two writes: put the newest entries back
+    const have = new Set(state.outbox.concat(state.held.map(h => h.op)).map(o => o.id));
+    state.meta = Object.assign(state.meta, w.meta, { lastSync: 0 }); // and fetch the whole Sheet again, to be sure nothing is missing
+    state.outbox = w.outbox; state.held = w.held || []; state.n = w.n;
+    w.outbox.forEach(op => { if (!have.has(op.id)) op.ch.forEach(c => {
+      let r = state[c.e].find(q => q.id === c.id); if (!r && c.isNew) state[c.e].push(r = { id: c.id, deleted: false, updatedAt: op.at });
+      if (r) applyChange(r, c);
+    }); });
+    dropIndex(); resetShadow();
+  }
+  if (!state.meta.scriptUrl) state.meta.scriptUrl = _lsGet(LS_SCRIPT_URL_KEY) || '';
 }
 
-function _doSave() { // every entry is on the phone before the screen says "saved"
-  if (_asleep) return;
-  const serialized = JSON.stringify(state);
-  idbPut('main', serialized);
-  try {
-    localStorage.setItem(LS_KEY, serialized);
-    if (state.meta.scriptUrl) localStorage.setItem(LS_SCRIPT_URL_KEY, state.meta.scriptUrl);
-    if (serialized.length > 4_000_000) toast(L('Phone storage is nearly full. Make sure everything is sent, then tell a manager.','ಫೋನ್ ಸಂಗ್ರಹ ತುಂಬುತ್ತಿದೆ.'), true);
-  } catch(e) {
-    console.warn('save failed', e);
-    toast(L('NOT saved: this phone’s storage is full. Free some space, then enter it again.','ಉಳಿದಿಲ್ಲ: ಫೋನ್ ಸಂಗ್ರಹ ತುಂಬಿದೆ.'), true);
+function _doSave() { // every entry is on the phone before the screen says "saved". Returns false if it is not
+  if (_asleep) return true;
+  state.n = (state.n || 0) + 1;
+  const wait = JSON.stringify({ n: state.n, app: APP_V, meta: state.meta, outbox: state.outbox, held: state.held });
+  let ok = _lsPut(LS_WAIT, wait);
+  if (!ok) { // full: give up the spare copies, never the entries
+    try { ['.pre-import', '.pre-restore', '.damaged'].forEach(k => localStorage.removeItem(LS_KEY + k)); if (_idbGood) localStorage.removeItem(LS_KEY); } catch {}
+    ok = _lsPut(LS_WAIT, wait);
   }
+  if (state.meta.scriptUrl) _lsPut(LS_SCRIPT_URL_KEY, state.meta.scriptUrl);
+  idbPut('wait', wait); // the service worker sends from here when the app is closed
+  if (ok) _later(); else { _saveFull(); toast(L('This phone’s storage is full. Keep the app open with signal until it says “Up to date”. Do not enter it again.', 'ಫೋನ್ ಸಂಗ್ರಹ ತುಂಬಿದೆ. “ಅಪ್ ಟು ಡೇಟ್” ಆಗುವವರೆಗೆ ಆ್ಯಪ್ ತೆರೆದಿಡಿ. ಮತ್ತೆ ನಮೂದಿಸಬೇಡಿ.'), true); }
+  return ok;
+}
+function _later() { if (!_fullTimer) _fullTimer = setTimeout(_saveFull, 300); }
+function _saveFull() {
+  clearTimeout(_fullTimer); _fullTimer = null; if (_asleep) return;
+  const raw = JSON.stringify(state);
+  idbPut('main', raw, () => { _idbGood = true; if (raw.length >= LS_MAX) try { localStorage.removeItem(LS_KEY); } catch {} });
+  if (raw.length < LS_MAX) _lsPut(LS_KEY, raw);
 }
 function saveState() { if (_open) commit(); _doSave(); }
 
@@ -446,7 +458,6 @@ function render() {
 
 /* ---------- Shuffle Recommendations ---------- */
 function computeShuffleRecommendations() {
-  const now = new Date();
   const trayData = [];
 
   for (const tray of live('trays')) {
@@ -502,40 +513,6 @@ function computeShuffleRecommendations() {
     recs.push({
       from: donor.tray, to: receiver.tray, count: moveCount, sex: '♀',
       detail: t('rec_move_female').replace('{n}', countWord).replace('{from}', donor.tray.name).replace('{to}', receiver.tray.name)
-    });
-  }
-
-  // Pass 3 — trays with adults approaching lifespan (≥ 85% of lifespan)
-  for (const { tray, sp } of trayData) {
-    if (!sp.lifespan) continue;
-    const adultCohorts = live('cohorts').filter(c => c.trayId === tray.id && cohortNet(c, now) > 0 && stageIndexAt(c, now).name === [...sp.stages].sort((a,b)=>(b.startDay||0)-(a.startDay||0))[0]?.name);
-    const oldest = adultCohorts.reduce((best, c) => {
-      const age = daysBetween(c.birthDate, now);
-      return (age > (best || 0)) ? age : best;
-    }, null);
-    if (oldest == null) continue;
-    const pct = oldest / sp.lifespan;
-    if (pct >= 0.85) {
-      recs.push({
-        from: null, to: tray, count: 0, sex: '⏰',
-        detail: `${tray.name} adults are ${oldest}d old — ${sp.lifespan}d max lifespan (${Math.round(pct*100)}%). Plan replacement cohort.`,
-        actionLabel: 'Plan replacement', noCheckbox: true
-      });
-    }
-  }
-
-  // Pass 5 — adult trays with no sex data entered
-  for (const tray of live('trays')) {
-    if (tray.adultMales != null || tray.adultFemales != null) continue;
-    const sp = speciesOf(tray);
-    if (!sp?.stages?.length) continue;
-    const lastStage = [...sp.stages].sort((a,b)=>(b.startDay||0)-(a.startDay||0))[0]?.name;
-    const hasAdults = live('cohorts').some(c => c.trayId === tray.id && cohortNet(c, now) > 0 && stageIndexAt(c, now).name === lastStage);
-    if (!hasAdults) continue;
-    recs.push({
-      from: null, to: tray, count: 0, sex: '❓',
-      detail: `${tray.name} has adults but no sex data entered — open tray details to record ♂/♀ counts.`,
-      actionLabel: 'Open tray', noCheckbox: true, trayId: tray.id
     });
   }
 
@@ -1906,7 +1883,7 @@ function onClick(e) {
     }
     case 'wipe':   return confirmDelete(state.outbox.length + state.held.length ? L(`phone’s copy, INCLUDING ${state.outbox.length + state.held.length} entries that are not in the Sheet yet`,'ಶೀಟ್‌ಗೆ ಹೋಗದ ದಾಖಲೆಗಳ ಸಹಿತ ಎಲ್ಲಾ') : L('phone’s copy of the data','ಈ ಫೋನ್‌ನ ದತ್ತಾಂಶ'), () => {
       _asleep = true;
-      localStorage.removeItem(LS_KEY);
+      clearTimeout(_fullTimer); clearTimeout(_snapshotTimer); [LS_KEY, LS_WAIT, LS_KEY + '.damaged'].forEach(k => localStorage.removeItem(k));
       // Also clear IndexedDB so the IDB-restore path doesn't bring data back
       _openIDB().then(db => {
         const tx = db.transaction([IDB_STORE, IDB_KEYS], 'readwrite');
@@ -1999,7 +1976,7 @@ function _doImport() {
         try { localStorage.setItem(LS_KEY + '.pre-import', localStorage.getItem(LS_KEY)); } catch {}
         for (const e of ENTITIES) if (Array.isArray(data[e])) { state[e] = data[e].filter(r => cleanRemote(e, r)); state.pending[e] = Object.fromEntries(state[e].map(r => [r.id, true])); }
         state.outbox = []; state.held = []; state.meta.moved201 = false; state.meta.lastSync = 0; // sent as new entries if a Sheet is connected later
-        dropIndex(); resetShadow(); saveState(); toast('Imported — previous data saved as backup'); markTabsDirty(); render();
+        dropIndex(); resetShadow(); saveState(); _saveFull(); toast('Imported — previous data saved as backup'); markTabsDirty(); render();
       } catch { toast('Invalid JSON file', true); }
     };
     reader.readAsText(file);
@@ -2016,7 +1993,7 @@ function renderSync() {
   if (!state.meta.scriptUrl) { cls+=' pending'; label=t('local_only'); }
   else if (syncing)           { cls+=' syncing'; label=t('syncing'); }
   else if (!navigator.onLine) { cls+=' offline';  label=pc?t('offline_n_unsaved',pc):t('offline'); }
-  else if (syncError)         { cls+=' error';    label=t('sync_error'); }
+  else if (syncError)         { cls+=' error';    label=pc?t('n_unsaved',pc):t('sync_error'); }
   else if (pc > 0)            { cls+=' pending';  label=t('n_unsaved',pc); }
   else {
     cls+=' ok';
@@ -2096,8 +2073,8 @@ function applyTranslations() {
   document.documentElement.lang = getLang();
 }
 
-function init() {
-  loadState();
+async function init() {
+  await loadState();
 
   // One-time migration: move API key from localStorage state into IndexedDB.
   // Falls back gracefully — _apiKey stays '' until IDB resolves, and sync
@@ -2116,12 +2093,6 @@ function init() {
 
   ENTITIES.forEach(e => (state[e] || []).forEach(plainDates));
   resetShadow();
-
-  // Layer 2: session snapshot — save state at boot so mid-session corruption is recoverable
-  try {
-    const raw = localStorage.getItem(LS_KEY);
-    if (raw) sessionStorage.setItem(LS_KEY + '.session', raw);
-  } catch(e) {}
 
   // Run notification check shortly after boot (non-blocking)
   setTimeout(checkDueNotifications, 2000);
@@ -2142,7 +2113,9 @@ function init() {
   // Auto-sync triggers
   window.addEventListener('online',  () => { _fails = 0; sync(); });
   window.addEventListener('offline', renderSync);
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { _fails = 0; sync(); } });
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { _fails = 0; sync(); } else leaving(); });
+  window.addEventListener('pagehide', _saveFull);
+  window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); _askInstall = e; markTabsDirty('dashboard'); render(); });
   setInterval(() => { // a safety net: sending normally happens a few seconds after each entry
     if (_asleep || syncing || _timer || document.visibilityState !== 'visible') return;
     if (state.outbox.length || now() - (state.meta.lastGood || 0) > AUTO_PULL_MS) sync();
@@ -2179,6 +2152,7 @@ function init() {
     let tx = 0, ty = 0, swiping = false;
     appEl.addEventListener('touchstart', e => {
       if (e.touches.length !== 1) return;
+      if (e.target.closest('.scroll, .plot, input, select, textarea')) return; // moving inside a table or chart is not a page swipe
       tx = e.touches[0].clientX; ty = e.touches[0].clientY; swiping = true;
     }, { passive: true });
     appEl.addEventListener('touchmove', e => {
@@ -2208,7 +2182,7 @@ function init() {
       return ptr;
     }
     appEl.addEventListener('touchstart', e => {
-      if (appEl.scrollTop === 0 && e.touches.length === 1) { startY = e.touches[0].clientY; pulling = true; }
+      if (window.scrollY <= 0 && e.touches.length === 1) { startY = e.touches[0].clientY; pulling = true; }
     }, { passive: true });
     appEl.addEventListener('touchmove', e => {
       if (!pulling) return;

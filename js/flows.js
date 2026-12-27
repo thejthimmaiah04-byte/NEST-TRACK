@@ -63,6 +63,7 @@ function act(msg, fn, o = {}) {
   }
   const op = commit(Object.assign({ what: msg }, o));
   closeModal(); markTabsDirty(); render();
+  if (op && !_onPhone) return; // the storage warning stays on the screen
   toast(msg, false, op && (() => { undoOp(op); markTabsDirty(); render(); toast(L('Undone', 'ಹಿಂತೆಗೆಯಲಾಗಿದೆ')); }));
 }
 function save(entity, fields) { const r = rec(entity, fields); upsertLocal(entity, r); touch(entity, r); return r; }
@@ -409,6 +410,7 @@ function stageTiles(c, x) {
   const order = Core.stageOrder(x), last = {}; x.species.forEach(s => { last[x.sp[s.id].last] = 1; });
   return order.map((s, i) => `<div class="tile"><i style="background:${stageColor(i)}"></i><b>${(c.stages[s] || 0) + (last[s] ? c.adults : 0)}</b><span>${esc(tStage(s))}${last[s] ? `<br>♂${c.males} ♀${c.females}` : ''}</span></div>`).join('');
 }
+const installed = () => navigator.standalone === true || !!window.matchMedia && matchMedia('(display-mode: standalone)').matches;
 function stageStrip(c, x) { // one bar for the whole colony; the tiles below it name the colours
   const order = Core.stageOrder(x), last = {}; x.species.forEach(s => { last[x.sp[s.id].last] = 1; });
   const v = order.map((s, i) => [s, (c.stages[s] || 0) + (last[s] ? c.adults : 0), i]).filter(q => q[1] > 0); if (!v.length) return '';
@@ -418,7 +420,7 @@ function renderDashboard() {
   const x = cx(), d = today(), c = Core.census(x, d), pr = Core.pregnancies(x, d), late = pr.filter(p => p.late > 4), due = pr.filter(p => p.late != null && p.late >= -3 && p.late <= 4), un = Core.unreviewed(x), ck = Core.checks(x, d).reduce((n, k) => n + k.items.length, 0), srt = traysToSort();
   const stale = x.trayList.filter(t => { const k = Core.dn(t.lastChecked); return k == null || d - k > 30; }).length, ref = state.held.length;
   const todo = [], later = []; // today's work, and catching up
-  const add = (n, a, t1, t2, hot) => { if (n) (['todo-review', 'todo-checks', 'todo-count', 'todo-sort'].includes(a) ? later : todo).push(`<button class="row-btn${hot ? ' hot' : ''}" data-act="${a}"><b>${t1}</b><span>${t2}</span></button>`); };
+  const add = (n, a, t1, t2, hot) => { if (n) (['todo-review', 'todo-checks', 'todo-count', 'todo-sort', 'install'].includes(a) ? later : todo).push(`<button class="row-btn${hot ? ' hot' : ''}" data-act="${a}"><b>${t1}</b><span>${t2}</span></button>`); };
   if (state.trays.length && state.meta.role !== 'viewer' && !Core.deathDays(cx(), d, d).checked) add(1, 'todo-deaths', L('Any deaths today?', 'ಇಂದು ಸಾವು ಆಗಿದೆಯೇ?'), L('Answer once a day, also when there were none', 'ದಿನಕ್ಕೊಮ್ಮೆ ಉತ್ತರಿಸಿ, ಇಲ್ಲದಿದ್ದರೂ'));
   if (!state.meta.keeper) add(1, 'set-keeper', L('Who uses this phone?', 'ಈ ಫೋನ್ ಯಾರದು?'), L('Your name is saved with each entry', 'ಪ್ರತಿ ದಾಖಲೆಯೊಂದಿಗೆ ಹೆಸರು'));
   add(ref, 'todo-problems', L(`${plural(ref, 'entry needs', 'entries need')} your decision`, `${ref} ದಾಖಲೆ ನೋಡಿ`), L('Not in the Sheet yet', 'ಶೀಟ್‌ಗೆ ಉಳಿದಿಲ್ಲ'), 1);
@@ -432,6 +434,7 @@ function renderDashboard() {
   add(un.length, 'todo-review', L(`${plural(un.length, 'pinky entry', 'pinky entries')} to review`, `${un.length} ಪಿಂಕಿ ದಾಖಲೆ ನೋಡಿ`), L('Born here or bought in?', 'ಇಲ್ಲಿ ಹುಟ್ಟಿದ್ದೋ?'));
   add(ck, 'todo-checks', L(`${plural(ck, 'record', 'records')} to fix`, `${ck} ದಾಖಲೆ ಸರಿಪಡಿಸಿ`), L('Found by the data checks', 'ಪರಿಶೀಲನೆ'));
   add(stale, 'todo-count', L(`${plural(stale, 'tray', 'trays')} not counted in 30 days`, `${stale} ಟ್ರೇ 30 ದಿನದಿಂದ ಎಣಿಸಿಲ್ಲ`), L('Count one whenever you have time', 'ಸಮಯ ಸಿಕ್ಕಾಗ ಎಣಿಸಿ'));
+  if (!installed() && navigator.maxTouchPoints > 0) add(1, 'install', L('Put the app on the home screen', 'ಆ್ಯಪ್ ಅನ್ನು ಹೋಮ್ ಸ್ಕ್ರೀನ್‌ಗೆ ಸೇರಿಸಿ'), L('Then the phone will not clear entries that are still waiting', 'ಆಗ ಕಾಯುತ್ತಿರುವ ದಾಖಲೆಗಳನ್ನು ಫೋನ್ ಅಳಿಸುವುದಿಲ್ಲ'));
   const trend = x.cohorts.length ? Core.history(x, d, 8) : [];
   const recs = computeShuffleRecommendations().filter(r => r.from && r.to).slice(0, 5);
   $('#tab-dashboard').innerHTML = `
@@ -570,7 +573,8 @@ async function serverStatus() {
   try {
     const d = await (await apiFetch({ action: 'status' })).json(); if (d.error) throw new Error(d.error);
     const tr = d.triggers || {}, yes = b => b ? L('on', 'ಆನ್') : L('off: run “3. Run setup”', 'ಆಫ್');
-    openModal(L('Backups and reports', 'ಬ್ಯಾಕಪ್ ಮತ್ತು ವರದಿ'), `<table class="tbl plain"><tbody>${[[L('Time to save, usual and slowest', 'ಉಳಿಸುವ ಸಮಯ'), speedText()], [L('Last nightly backup', 'ರಾತ್ರಿ ಬ್ಯಾಕಪ್'), d.lastDailyBackup || L('none yet', 'ಇಲ್ಲ')], [L('Nightly backup', 'ರಾತ್ರಿ ಬ್ಯಾಕಪ್'), yes(tr.nightly)], [L('Last restore test', 'ಮರುಸ್ಥಾಪನೆ ಪರೀಕ್ಷೆ'), d.lastRestoreTest || L('not done yet', 'ಆಗಿಲ್ಲ')], [L('Sheet against its Log', 'ಲಾಗ್ ಪರಿಶೀಲನೆ'), d.logCheck || L('not done yet', 'ಆಗಿಲ್ಲ')], [L('Last monthly backup', 'ಮಾಸಿಕ ಬ್ಯಾಕಪ್'), d.lastMonthlyBackup || L('none yet', 'ಇಲ್ಲ')], [L('Monthly backup', 'ಮಾಸಿಕ ಬ್ಯಾಕಪ್'), yes(tr.monthlyBackup)], [L('Monthly report', 'ಮಾಸಿಕ ವರದಿ'), yes(tr.sendMonthlyReport)], [L('Weekly summary', 'ವಾರದ ಸಾರಾಂಶ'), yes(tr.sendWeeklyDigest)], [L('Research export', 'ಸಂಶೋಧನಾ ದತ್ತಾಂಶ'), yes(tr.freezeResearchExport)], [L('Reports go to', 'ವರದಿ ಯಾರಿಗೆ'), (d.recipients || []).join(', ') || '—'], [L('This device', 'ಈ ಫೋನ್'), `${d.device} · ${d.role}`]].map(r => `<tr><td>${r[0]}</td><td>${esc(r[1])}</td></tr>`).join('')}</tbody></table>`);
+    const safe = navigator.storage && navigator.storage.persisted ? await navigator.storage.persisted() : false;
+    openModal(L('Backups and reports', 'ಬ್ಯಾಕಪ್ ಮತ್ತು ವರದಿ'), `<table class="tbl plain"><tbody>${[[L('Only on this phone', 'ಈ ಫೋನ್‌ನಲ್ಲಿ ಮಾತ್ರ'), plural(state.outbox.length + state.held.length, 'entry', 'entries')], [L('Phone may clear the app’s data', 'ಫೋನ್ ದತ್ತಾಂಶ ಅಳಿಸಬಹುದೇ'), safe || installed() ? L('no', 'ಇಲ್ಲ') : L('yes: put the app on the home screen', 'ಹೌದು: ಹೋಮ್ ಸ್ಕ್ರೀನ್‌ಗೆ ಸೇರಿಸಿ')], [L('Time to save, usual and slowest', 'ಉಳಿಸುವ ಸಮಯ'), speedText()], [L('Last nightly backup', 'ರಾತ್ರಿ ಬ್ಯಾಕಪ್'), d.lastDailyBackup || L('none yet', 'ಇಲ್ಲ')], [L('Nightly backup', 'ರಾತ್ರಿ ಬ್ಯಾಕಪ್'), yes(tr.nightly)], [L('Last restore test', 'ಮರುಸ್ಥಾಪನೆ ಪರೀಕ್ಷೆ'), d.lastRestoreTest || L('not done yet', 'ಆಗಿಲ್ಲ')], [L('Sheet against its Log', 'ಲಾಗ್ ಪರಿಶೀಲನೆ'), d.logCheck || L('not done yet', 'ಆಗಿಲ್ಲ')], [L('Last monthly backup', 'ಮಾಸಿಕ ಬ್ಯಾಕಪ್'), d.lastMonthlyBackup || L('none yet', 'ಇಲ್ಲ')], [L('Monthly backup', 'ಮಾಸಿಕ ಬ್ಯಾಕಪ್'), yes(tr.monthlyBackup)], [L('Monthly report', 'ಮಾಸಿಕ ವರದಿ'), yes(tr.sendMonthlyReport)], [L('Weekly summary', 'ವಾರದ ಸಾರಾಂಶ'), yes(tr.sendWeeklyDigest)], [L('Research export', 'ಸಂಶೋಧನಾ ದತ್ತಾಂಶ'), yes(tr.freezeResearchExport)], [L('Reports go to', 'ವರದಿ ಯಾರಿಗೆ'), (d.recipients || []).join(', ') || '—'], [L('This device', 'ಈ ಫೋನ್'), `${d.device} · ${d.role}`]].map(r => `<tr><td>${r[0]}</td><td>${esc(r[1])}</td></tr>`).join('')}</tbody></table>`);
   } catch (e) { toast(e.message, true); }
 }
 
@@ -599,7 +603,10 @@ const ACTIONS = {
   'set-keeper': () => askName(), 'save-keeper': () => { state.meta.keeper = val('keeper'); saveState(); markTabsDirty(); toast(L('Saved', 'ಉಳಿಸಲಾಗಿದೆ')); },
   'todo-deaths': () => openModal(L('Any deaths today?', 'ಇಂದು ಸಾವು ಆಗಿದೆಯೇ?'), `<p>${L('Look in every tray first. “None” is saved too, so that days without deaths can be told apart from days nobody looked.', 'ಮೊದಲು ಎಲ್ಲಾ ಟ್ರೇ ನೋಡಿ. “ಇಲ್ಲ” ಕೂಡ ದಾಖಲಾಗುತ್ತದೆ.')}</p><div class="form-foot two"><button class="btn big" data-act="no-deaths">${L('None today', 'ಇಂದು ಇಲ್ಲ')}</button><button class="btn primary big" data-act="go-died">${L('Record a death', 'ಸಾವು ದಾಖಲಿಸಿ')}</button></div>`),
   'no-deaths': () => { const go = () => act(L('No deaths today, saved', 'ಇಂದು ಸಾವು ಇಲ್ಲ'), () => save('events', { type: 'nodeaths', date: todayISO() })); if (!state.meta.keeper && state.meta.scriptUrl) askName(go); else go(); },
-  'see-stats': () => { switchTab('charts'); window.scrollTo(0, 0); }, 'server-help': serverHelp, 'server-status': serverStatus, 'server-probe': async () => { _probed = false; await sync(); if (ready()) { closeModal(); render(); toast(L('The Sheet is up to date', 'ಅಪ್‌ಡೇಟ್ ಆಗಿದೆ')); } else toast(syncError || L('Not updated yet', 'ಇನ್ನೂ ಆಗಿಲ್ಲ'), true); },
+  'install': async () => {
+    if (_askInstall) { const e = _askInstall; _askInstall = null; e.prompt(); return; }
+    openModal(L('Put the app on the home screen', 'ಹೋಮ್ ಸ್ಕ್ರೀನ್‌ಗೆ ಸೇರಿಸಿ'), `<ol class="steps"><li>${L('First make sure the top of the screen says “Up to date”.', 'ಮೊದಲು ಮೇಲೆ “ಅಪ್ ಟು ಡೇಟ್” ಎಂದು ಇರಬೇಕು.')}</li><li>${L('iPhone, in Safari: tap Share, then “Add to Home Screen”.', 'iPhone Safari: Share, ನಂತರ “Add to Home Screen”.')}</li><li>${L('Android, in Chrome: tap ⋮, then “Install app” or “Add to Home screen”.', 'Android Chrome: ⋮, ನಂತರ “Install app”.')}</li><li>${L('Open the app from the new icon from now on. An iPhone will ask for the Sheet address and key once more.', 'ಇನ್ನು ಮುಂದೆ ಹೊಸ ಐಕಾನ್‌ನಿಂದ ತೆರೆಯಿರಿ. iPhone ಮತ್ತೊಮ್ಮೆ ವಿಳಾಸ ಮತ್ತು ಕೀ ಕೇಳುತ್ತದೆ.')}</li></ol>`);
+  }, 'see-stats': () => { switchTab('charts'); window.scrollTo(0, 0); }, 'server-help': serverHelp, 'server-status': serverStatus, 'server-probe': async () => { _probed = false; await sync(); if (ready()) { closeModal(); render(); toast(L('The Sheet is up to date', 'ಅಪ್‌ಡೇಟ್ ಆಗಿದೆ')); } else toast(syncError || L('Not updated yet', 'ಇನ್ನೂ ಆಗಿಲ್ಲ'), true); },
   'held': el => answerHeld(Number(el.dataset.n), el.dataset.how), 'use-here': () => oneTab.steal(),
   'both-real': el => act(L('Kept both', 'ಎರಡೂ ಉಳಿದಿವೆ'), () => el.dataset.ids.split(' ').forEach(id => { const r = byId(el.dataset.e, id); r.distinct = true; touch(el.dataset.e, r); })),
   'add-weaner': (el, id) => { const s = byId('species', id); act(L('Weaner stage added', 'ವೀನರ್ ಹಂತ ಸೇರಿಸಲಾಗಿದೆ'), () => { const st = s.stages.slice().sort((a, b) => a.startDay - b.startDay), last = st.pop(); s.stages = st.concat([{ name: 'Weaner', startDay: last.startDay }, { name: last.name, startDay: last.startDay + 21 }]); touch('species', s); }); }

@@ -1,7 +1,7 @@
 // Tests the real app code and the real Code.gs together, on a simulated Sheet. Nothing real is touched.
 //   node tools/test.js            all checks on an invented colony
 //   node tools/test.js file.json  the same on a private backup file
-const fs = require('fs'), path = require('path'), { server, phone } = require('./mock-sheet.js'), Core = require('../js/core.js');
+const fs = require('fs'), path = require('path'), { server, phone, worker } = require('./mock-sheet.js'), Core = require('../js/core.js');
 const back = n => Core.fromDn(Core.dn(new Date()) - n), T0 = Date.now() - 864e5;
 function invented() {
   const D = { species: [{ id: 'MOU', name: 'Mouse', stages: [{ name: 'Pinky', startDay: 0 }, { name: 'Fuzzy', startDay: 5 }, { name: 'Hopper', startDay: 10 }, { name: 'Adult', startDay: 21 }], lifespan: 730, gestation: 21, ratio: { males: 1, females: 3 } }], shelves: [{ id: 's1', name: 'A', sortOrder: 0 }, { id: 's2', name: '2', sortOrder: 1 }], trays: [], cohorts: [], removals: [], frozen_uses: [], events: [] };
@@ -104,6 +104,32 @@ const PART = process.env.PART, N = Number(process.env.RUNS || 60), KIDS = Math.m
     const snap = JSON.stringify(s.book.l.map(q => [q.getName(), q._s.a])); a.remove(t.id, 'Adult', 'Sold', { am: 0, af: 1 }); await a.sync(); JSON.parse(snap, (k, v) => typeof v === 'string' && /^\d{4}-\d\d-\d\dT.*Z$/.test(v) && v.length === 24 ? new Date(v) : v).forEach(([n, d]) => { s.book.getSheetByName(n)._s.a = d; });
     s.G.refreshSummaries(); await a.sync(); ok('12 Google “version history” is noticed, phones reload', a.rec('trays', t.id).adultFemales === 7 && s.mails.some(m => /earlier version/.test(m[2])));
   }
+  { // ---------- the phone itself fails ----------
+    const [s, a] = await two(), t = pick(s)[0], F = t.adultFemales, full = 'rbm.state.v1', copyOf = p => ({ store: { ...p.store }, idb: { ...p.idb } }), adultsOf = p => p.rec('trays', t.id).adultFemales, die = p => p.remove(t.id, 'Adult', 'Dead', { am: 0, af: 1 });
+    a.net.on = false; const before = copyOf(a); die(a); const cut = { store: { ...a.store, [full]: before.store[full] }, idb: { ...a.idb, main: before.idb.main } };
+    let b = phone(s, 'Asha', cut); ok('killed between the two writes: the entry is there', b.state.outbox.length === 1 && adultsOf(b) === F - 1, [b.state.outbox.length, adultsOf(b), F]);
+    const hurt = copyOf(a); hurt.store[full] = hurt.store[full].slice(0, 4000); b = phone(s, 'Asha', hurt); ok('a damaged copy: the other one is used', b.state.outbox.length === 1 && adultsOf(b) === F - 1 && b.state.trays.length === a.state.trays.length);
+    const none = copyOf(a); delete none.store[full]; none.idb = {}; b = phone(s, 'Asha', none); await b.sync(); ok('both full copies gone: the waiting entry still reaches the Sheet', !b.state.outbox.length && S(s, 'trays', t.id).adultFemales === F - 1 && totals(b.state) === totals(s.state()));
+    await (a.net.on = true, a.sync()); ok('and only once', S(s, 'trays', t.id).adultFemales === F - 1 && !a.state.outbox.length && !a.state.held.length);
+    a.net.on = false; const put = a.C.localStorage.setItem; a.C.localStorage.setItem = () => { throw new Error('QuotaExceededError'); }; die(a); ok('storage full: says so, and does not say “saved”', /storage is full/.test(a.last().m) && a.state.outbox.length === 1, a.last());
+    b = phone(s, 'Asha', copyOf(a)); ok('storage full: still there after a restart', b.state.outbox.length === 1 && adultsOf(b) === F - 2); a.C.localStorage.setItem = put; a.net.on = true; await a.sync(); ok('storage full: sent once there is signal', S(s, 'trays', t.id).adultFemales === F - 2);
+    a.net.on = false; die(a); a.net.on = true; const sent = await worker(s, a)(); ok('sent while the app is closed', sent === 1 && S(s, 'trays', t.id).adultFemales === F - 3); await a.sync(); ok('and settled, not doubled, when it opens', !a.state.outbox.length && S(s, 'trays', t.id).adultFemales === F - 3 && adultsOf(a) === F - 3);
+  }
+  for (let R = 0; R < 4; R++) { // ---------- bad signal and an app that keeps getting killed: every entry arrives, once ----------
+    const s = fresh(), rnd = (z => () => (z = z * 16807 % 2147483647) / 2147483647)(77 + R), ts = pick(s), made = new Set(); let p = phone(s, 'Asha', { store: {}, idb: {} }), olds = []; await p.sync(); let kills = 0;
+    for (let i = 0; i < 120; i++) {
+      const t = ts[Math.floor(rnd() * ts.length)]; p.net.on = rnd() < .45; if (rnd() < .15) p.net.dropReply = true;
+      olds.push([p.store['rbm.state.v1'], p.idb.main]); if (olds.length > 3) olds.shift();
+      if (rnd() < .5) p.litter(t.id, 3 + i % 9, { d: p.today() }); else p.remove(t.id, 'Adult', 'Dead', { am: 0, af: 1 }); if (p.title().includes('same litter') && p.el('#tw-new') && p.el('#tw-new').onclick) { p.el('#tw-new').onclick(); p.el('#tw-new').onclick = null; }
+      p.state.outbox.forEach(o => made.add(o.id));
+      if (rnd() < .4) await p.sync(); if (rnd() < .2 && p.idb.wait) await worker(s, p)().catch(() => {});
+      if (rnd() < .25) { kills++; const o = olds[Math.floor(rnd() * olds.length)], store = { ...p.store }, idb = { ...p.idb }; if (rnd() < .7) { store['rbm.state.v1'] = o[0]; idb.main = o[1]; } if (rnd() < .2) store['rbm.state.v1'] = '{"n":9'; p = phone(s, 'Asha', { store, idb }); }
+    }
+    p.net.on = true; p.net.dropReply = false; for (let i = 0; i < 4; i++) await p.sync();
+    const saved = {}; s.rows('Log').filter(r => r[4] === 'saved').forEach(r => { (saved[r[11]] ||= new Set()).add(r[12]); }); const held = new Set(p.state.held.map(h => h.op.id)), lost = [...made].filter(id => !saved[id] && !held.has(id)), twice = Object.keys(saved).filter(id => made.has(id) && saved[id].size > 1);
+    ok(`killed ${kills} times, ${made.size} entries: none lost, none twice`, made.size > 80 && !lost.length && !twice.length && !p.state.outbox.length, [made.size, lost.length, twice.length, p.state.outbox.length]);
+    ok('and the phone shows what the Sheet has', totals(p.state) === totals(s.state()), [totals(p.state), totals(s.state())]); if (process.env.SAY) console.log('entries', made.size, 'kills', kills, 'held', held.size);
+  }
   { // ---------- answers that get lost, crashes, busy ----------
     const [s, a] = await two(), ts = pick(s), t = ts[0]; a.net.dropReply = true; a.remove(t.id, 'Adult', 'Sold', { am: 0, af: 1 }); await a.sync(); ok('a lost answer keeps the entry waiting', a.state.outbox.length === 1); await a.sync(); ok('and it is saved once', S(s, 'trays', t.id).adultFemales === t.adultFemales - 1 && !a.state.outbox.length);
     for (const at of ['Log', 'Trays', 'Removal', 'Events']) { const q = pick(s)[1], F = q.adultFemales, dest = pick(s)[2], G0 = dest.adultFemales; let hit = 0; s.crash = n => n === at && ++hit === 1; a.move(q.id, dest.id, 'Adult', { am: 0, af: 1 }); await a.sync(); s.crash = null; ok('crash while writing ' + at + ': still on the phone', a.state.outbox.length === 1); await a.sync(); ok('crash while writing ' + at + ': finished, once', S(s, 'trays', q.id).adultFemales === F - 1 && S(s, 'trays', dest.id).adultFemales === G0 + 1 && !a.state.outbox.length && s.G.checkLog(true).length === 0, [S(s, 'trays', q.id).adultFemales, F]); }
@@ -115,6 +141,7 @@ const PART = process.env.PART, N = Number(process.env.RUNS || 60), KIDS = Math.m
     a.run('ACTIONS')['no-deaths'](); await a.sync(); a.run('ACTIONS')['no-deaths'](); await a.sync(); { const x = Core.build(s.state()), d = Core.dn(new Date()); ok('“no deaths today” is saved, counted once, changes no numbers', s.state().events.some(e => e.type === 'nodeaths') && Core.deathDays(x, d - 6, d).checked === 1 && totals(s.state()) === z0 && Core.ledger(x, d, d).balanced); ok('and is in both reports', /checked on \d+ of/.test(Core.monthlyReport(s.state(), new Date().getFullYear(), new Date().getMonth() + 1, d).html) && /Days checked for deaths/.test(Core.weeklyDigest(s.state(), d).html)); }
     { const D = s.state(), x = Core.build(D), d = Core.dn(new Date()), h = Core.history(x, d, 8), w = h[h.length - 1], c = Core.census(x, d), k = Core.ledger(x, d - 6, d);
       ok('the charts end on the same numbers as Home and the freezer', w.onRecord === c.onRecord && w.adults + w.young + w.unsorted === c.onRecord && w.freezer === Core.freezer(x, 0, d).total, w);
+      ok('freezer history equals the full count', Core.history(x, d, 8).every(q => q.freezer === Core.freezer(x, 0, q.day).total));
       ok('and the week adds up like the ledger', w.frozen === k.frozen && w.used === k.used && w.died === k.died && w.added === k.births + k.intakes, [w, k.births, k.intakes, k.frozen, k.used, k.died]);
       const m = Core.monthlyReport(D, new Date().getFullYear(), new Date().getMonth() + 1, d).html; ok('emails have bars made of tables, no SVG or NaN', /bgcolor="#257de0"/.test(m) && !/<svg|NaN|undefined/.test(m + Core.weeklyDigest(D, d).html + Core.annualReport(D, new Date().getFullYear(), d).html)); }
     ok('saving time is measured', a.state.meta.speed.length > 3);

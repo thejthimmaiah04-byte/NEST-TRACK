@@ -11,7 +11,7 @@
    ================================================================== */
 'use strict';
 
-const APP_V = 202, NEED_V = 9;
+const APP_V = 203, NEED_V = 9;
 const COUNTERS = ['adultMales', 'adultFemales', 'gravidFemales', 'lactatingFemales'];
 const NOT_SENT = new Set(['id', 'updatedAt', 'syncedAt', 'via', 'enteredAt']);
 const copy = v => JSON.parse(JSON.stringify(v));
@@ -50,7 +50,7 @@ function commit(o = {}) {
   if (!ch.length) return null;
   const op = { id: uid(), at: o.at || now(), what: String(o.what || describe(ch)).slice(0, 120), by: state.meta.keeper || '', phone: phoneId(), ch };
   if (o.sure && o.sure.length) op.sure = o.sure; if (o.see) op.see = o.see;
-  state.outbox.push(op); scheduleVersionSnapshot('change'); _doSave(); markTabsDirty(); renderSync(); scheduleSync(SYNC_DEBOUNCE); keepStorage();
+  state.outbox.push(op); scheduleVersionSnapshot('change'); _onPhone = _doSave(); markTabsDirty(); renderSync(); scheduleSync(SYNC_DEBOUNCE); keepStorage();
   return op;
 }
 const NAMES = () => ({ trays: L('tray', 'ಟ್ರೇ'), cohorts: L('pups', 'ಮರಿಗಳು'), removals: L('removal', 'ತೆಗೆದದ್ದು'), events: L('note', 'ಘಟನೆ'), frozen_uses: L('used from the freezer', 'ಫ್ರೀಜರ್ ಬಳಕೆ'), species: L('species', 'ಪ್ರಭೇದ'), shelves: L('shelf', 'ಶೆಲ್ಫ್') });
@@ -108,13 +108,10 @@ const oldestWait = () => state.outbox.length ? now() - state.outbox[0].at : 0;
 const ready = () => state.meta.serverVersion >= NEED_V;
 function scheduleSync(ms) { clearTimeout(_timer); _timer = setTimeout(() => { _timer = null; sync(); }, ms); }
 
-const _bytes = s => new TextEncoder().encode(s), _toHex = b => Array.from(new Uint8Array(b)).map(v => v.toString(16).padStart(2, '0')).join('');
-async function _hmac(key, msg) { const k = await crypto.subtle.importKey('raw', _bytes(key), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']); return _toHex(await crypto.subtle.sign('HMAC', k, _bytes(msg))); }
 async function apiFetch(body, signal) { // the request is signed; the key itself is never sent
   await _keyReady;
   const key = _apiKey || state.meta.scriptApiKey || ''; if (!key) throw new Error(L('Add your key in Settings', 'ಸೆಟ್ಟಿಂಗ್‌ನಲ್ಲಿ ಕೀ ಹಾಕಿ'));
-  const ts = now() + (state.meta.clock || 0), nonce = uid() + uid(), payload = JSON.stringify(Object.assign({ client: APP_V }, body));
-  return fetch(state.meta.scriptUrl, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, signal, body: JSON.stringify({ v: 2, kid: _toHex(await crypto.subtle.digest('SHA-256', _bytes(key))).slice(0, 12), ts, nonce, payload, sig: await _hmac(key, `v2:${ts}:${nonce}:${payload}`) }) });
+  return fetch(state.meta.scriptUrl, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, signal, body: await signed(key, Object.assign({ client: APP_V }, body), now() + (state.meta.clock || 0)) });
 }
 async function probe(signal) { // which version does the Sheet run? Sends no key and no data
   const d = await (await fetch(state.meta.scriptUrl + '?ping=1', { signal })).json();
@@ -122,6 +119,18 @@ async function probe(signal) { // which version does the Sheet run? Sends no key
   _probed = true; const v = Number(d.version) || 7; if (v !== state.meta.serverVersion) { state.meta.serverVersion = v; markTabsDirty(); }
 }
 
+// The screen went off or the app was left: write everything, send now instead of in a few seconds, and let the
+// service worker finish if there is no signal (Android; iPhones send when the app is next opened).
+let _askInstall = null, _onPhone = true;
+async function leaving() {
+  if (_asleep) return; if (_open) commit(); _saveFull();
+  if (!state.outbox.length || !state.meta.scriptUrl || !ready()) return;
+  try {
+    const reg = 'serviceWorker' in navigator && await navigator.serviceWorker.getRegistration();
+    if (reg && reg.sync) { state.outbox.forEach(o => { o.tried = true; }); _doSave(); _saveFull(); await reg.sync.register('send'); }
+  } catch {}
+  sync();
+}
 // Sends what is waiting and fetches what is new. Safe to call at any time, as often as you like.
 async function sync(manual) {
   if (syncing || _asleep || !state.meta.scriptUrl) return false;
@@ -157,7 +166,7 @@ async function sync(manual) {
         });
         ENTITIES.forEach(e => ((d.changes || {})[e] || []).forEach(r => put(e, r)));
       }
-      dropIndex(); state.meta.gen = d.gen; state.meta.lastSync = d.serverTime || since; ops.forEach(o => _flying.delete(o.id)); _doSave(); ok = true;
+      dropIndex(); state.meta.gen = d.gen; state.meta.lastSync = d.serverTime || since; ops.forEach(o => _flying.delete(o.id)); _doSave(); if (full) _saveFull(); ok = true;
       if (!state.outbox.length) break;
       if (ops.length && !saved && !refused) break;
     }

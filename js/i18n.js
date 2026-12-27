@@ -71,8 +71,8 @@ const I18N = {
   offline:          { en: 'Offline',           kn: 'ಆಫ್‌ಲೈನ್' },
   sync_error:       { en: 'Sync error',        kn: 'ಸಿಂಕ್ ದೋಷ' },
   no_url_set:       { en: 'No URL set',        kn: 'URL ಹೊಂದಿಸಿಲ್ಲ' },
-  offline_n_unsaved:{ en: 'Offline · {0} unsaved', kn: 'ಆಫ್‌ಲೈನ್ · {0} ಉಳಿಸಿಲ್ಲ' },
-  n_unsaved:        { en: '{0} unsaved',       kn: '{0} ಉಳಿಸಿಲ್ಲ' },
+  offline_n_unsaved:{ en: 'Offline · {0} on this phone', kn: 'ಆಫ್‌ಲೈನ್ · {0} ಈ ಫೋನ್‌ನಲ್ಲಿ' },
+  n_unsaved:        { en: '{0} to send',       kn: '{0} ಕಳುಹಿಸಬೇಕು' },
 
   // ── Toast messages ───────────────────────────────────────────
   saved:            { en: 'Saved',             kn: 'ಉಳಿಸಲಾಯಿತು' },
@@ -220,5 +220,5 @@ function selectLang(lang) {
   localStorage.setItem('rbm.lang', lang);
   const picker = document.getElementById('lang-picker');
   if (picker) picker.hidden = true;
-  if (typeof init === 'function') init();
+  if (typeof oneTab === 'function') oneTab(init);
 }

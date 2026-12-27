@@ -93,7 +93,7 @@ var Core = (function () {
         else if (sp && born != null) sp.stages.forEach(function (s) { if (s.name === es) ent = born + num(s.startDay); });
       }
       if (ent == null) ent = born;
-      var o = { r: c, id: c.id, trayId: c.trayId, sp: sp, spId: sp ? sp.id : '', kind: k, born: born, entry: ent, entryStage: es, n0: n0, left: n0, rem: [], over: 0 };
+      var o = { r: c, id: c.id, trayId: c.trayId, sp: sp, spId: sp ? sp.id : '', kind: k, born: born, entry: ent, entryStage: es, n0: n0, left: n0, rem: [], over: 0, lastAt: -1 };
       cm[c.id] = o; x.cohorts.push(o); (x.byTray[c.trayId] = x.byTray[c.trayId] || []).push(o);
     });
     x.cohortById = cm;
@@ -108,7 +108,7 @@ var Core = (function () {
       r.eff = 0; r.tally = false; r.sorted = /^Sorted/.test(r.r.notes || ''); r.freezerOnly = !r.c && !r.r.trayId;
       if (r.c) {
         r.eff = Math.min(r.n, r.c.left); r.c.left -= r.eff; r.c.over += r.n - r.eff;
-        r.at = Math.max(r.day, r.c.entry); r.c.rem.push(r);
+        r.at = Math.max(r.day, r.c.entry); r.c.lastAt = Math.max(r.c.lastAt, r.at); r.c.rem.push(r);
       } else if (r.r.trayId && r.sp && r.stage === r.sp.last && x.trays[r.r.trayId]) {
         r.tally = true; r.eff = r.n; r.at = r.day;               // taken from the tray's adult number
       }
@@ -127,6 +127,7 @@ var Core = (function () {
   }
   function cohortNet(c, day) {
     if (c.entry == null || day < c.entry) return 0;
+    if (day >= c.lastAt) return c.left; // nothing left it after this day
     var n = c.n0;
     for (var i = 0; i < c.rem.length; i++) if (c.rem[i].at <= day) n -= c.rem[i].eff;
     return n;
@@ -216,7 +217,7 @@ var Core = (function () {
       put(r.spId, r.stage, r.n); (lots[r.spId + '|' + r.stage] = lots[r.spId + '|' + r.stage] || []).push([r.day, r.n]);
       if (r.day < from) o.opening += r.n; else if (r.freezerOnly) o.inDirect += r.n; else o.inTrays += r.n;
     });
-    var use30 = 0;
+    var use30 = 0, front = {};
     x.uses.forEach(function (u) {
       var d = dn(u.date), n = num(u.count); if (d == null || d > to) return;
       if (isChick(u)) { o.chicks -= n; return; }
@@ -224,7 +225,7 @@ var Core = (function () {
       o.stock[k] = (o.stock[k] || 0) - n;
       if (d < from) o.opening -= n; else o.out += n;
       if (d > to - 30) use30 += n;
-      (lots[k] || []).forEach(function (l) { var t = Math.min(n, l[1]); l[1] -= t; n -= t; }); // oldest first
+      var q = lots[k] || [], i = front[k] || 0; while (n > 0 && i < q.length) { var t = Math.min(n, q[i][1]); q[i][1] -= t; n -= t; if (q[i][1] <= 0) i++; } front[k] = i; // oldest first
     });
     Object.keys(o.stock).forEach(function (k) { o.total += o.stock[k]; });
     Object.keys(lots).forEach(function (k) { lots[k].forEach(function (l) { if (l[1] > 0 && (o.oldest == null || l[0] < o.oldest)) o.oldest = l[0]; }); });
@@ -438,10 +439,14 @@ var Core = (function () {
     return { checked: Object.keys(s).length, days: to - from + 1 };
   }
   // The colony and the freezer at the end of each of the last weeks, with what came in and went out.
+  function freezerTotal(x, to) { // the same number as freezer(x, 0, to).total, without working out the batches
+    var n = 0; x.rem.forEach(function (r) { if (r.reason === 'Frozen' && r.day <= to && !isChick(r.r)) n += r.n; });
+    x.uses.forEach(function (u) { var d = dn(u.date); if (d != null && d <= to && !isChick(u)) n -= num(u.count); }); return n;
+  }
   function history(x, day, weeks, spId) {
     var f = spId ? function (t) { return t.speciesId === spId; } : null;
     return weekly(x, day, weeks, spId).filter(function (w) { return w.to >= x.first; }).map(function (w) {
-      var c = census(x, w.to, f); w.day = w.to; w.adults = c.adults; w.young = c.young; w.unsorted = c.unsorted; w.onRecord = c.onRecord; w.freezer = spId ? null : freezer(x, 0, w.to).total; return w;
+      var c = census(x, w.to, f); w.day = w.to; w.adults = c.adults; w.young = c.young; w.unsorted = c.unsorted; w.onRecord = c.onRecord; w.freezer = spId ? null : freezerTotal(x, w.to); return w;
     });
   }
   // Trays due in each of the next weeks; the first covers today to 6 days ahead.
