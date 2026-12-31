@@ -121,7 +121,7 @@ function renderReports() {
   $('#rp-frame').srcdoc = r.html;
   $('#rp').onchange = e => { const [a, b] = e.target.value.split('-').map(Number); rp = { y: a, m: b }; renderReports(); };
 }
-function saveFile(name, text, type) { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000); }
+function saveFile(name, text, type) { if (savedJustNow(name)) return; const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000); }
 const EXPORTS = { groups: ['Litters and arrivals', 'ಮರಿಗಳು'], exits: ['Removals and deaths', 'ತೆಗೆದದ್ದು'], events: ['Counts, pregnancies, weights, room readings', 'ಘಟನೆಗಳು'], freezer_out: ['Taken from the freezer', 'ಫ್ರೀಜರ್ ಬಳಕೆ'], daily: ['Animals on each day', 'ದಿನವಾರು'], dictionary: ['What each column means', 'ಕಾಲಮ್ ಅರ್ಥ'] };
 Object.assign(ACTIONS, {
   'rp-save': () => { saveFile(`colony-report-${rp.y}${rp.m ? '-' + String(rp.m).padStart(2, '0') : ''}.html`, currentReport().html, 'text/html'); toast(L('Report saved', 'ಉಳಿಸಲಾಗಿದೆ')); },

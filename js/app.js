@@ -245,7 +245,7 @@ const _lsPut = (k, v) => { try { localStorage.setItem(k, v); return true; } catc
 
 async function loadState() {
   const raw = _lsGet(LS_KEY), a = _parse(raw), w = _parse(_lsGet(LS_WAIT)); let b = null;
-  if (!a || (w && w.n > (a.n || 0))) b = _parse(await idbGet('main')); // usually not needed, so the app opens at once
+  if (!a || (w && w.n > (a.n || 0))) b = _parse(await (a ? Promise.race([idbGet('main'), new Promise(r => setTimeout(r, 3000, null))]) : idbGet('main'))); // usually not needed, so the app opens at once. A database that does not answer must not hold up the start
   if (raw && !a) _lsPut(LS_KEY + '.damaged', raw);
   pickState(a, b, w);
   if (a || b) _saveFull(); // never write an empty copy over one that could not be read just now
@@ -405,24 +405,26 @@ window.addEventListener('popstate', e => {
     if (!$('#modal-root').hidden) { history.pushState({ tab: activeTab, modal: true }, ''); _modalPushed = true; }
     return;
   }
+  const more = $('#more-sheet'), bell = $('#notif-panel'); // Back closes what lies on top, and the page stays
+  if ($('#modal-root').hidden && ((more && !more.hidden) || (bell && !bell.hidden))) {
+    if (more) more.hidden = true; closeNotifPanel(); history.pushState({ tab: activeTab }, ''); return;
+  }
   // Back pressed while modal is open → close modal (already popped by browser)
   if (!$('#modal-root').hidden) {
-    _modalPushed = false;
-    $('#modal-root').hidden = true;
-    $('#modal-body').innerHTML = '';
+    _modalPushed = false; hideModal(); render();
     return;
   }
   const tab = e.state?.tab;
   if (tab && tab !== activeTab) switchTab(tab, false);
 });
 
-// Warn before closing if there are changes not yet uploaded
-window.addEventListener('beforeunload', e => {
-  if (pendingCount() > 0) {
-    e.preventDefault();
-    e.returnValue = 'You have changes not yet uploaded to Google Sheets. Upload them before closing!';
-  }
-});
+// A button that fails says so, instead of seeming frozen
+window.addEventListener('error', e => { if (e.error && !_asleep) toast(L('That did not work. Close the app and open it again. Saved entries are safe.', 'ಅದು ಆಗಲಿಲ್ಲ. ಆ್ಯಪ್ ಮುಚ್ಚಿ ಮತ್ತೆ ತೆರೆಯಿರಿ. ಉಳಿಸಿದ ದಾಖಲೆಗಳು ಸುರಕ್ಷಿತ.'), true); });
+// Tapping a save button again within 3 seconds must not save a second copy
+const _savedAt = {};
+function savedJustNow(name) { const n = Date.now(); if (n - (_savedAt[name] || 0) < 3000) return true; _savedAt[name] = n; return false; }
+// A safety net: whatever went wrong, a screen without an open form always answers the next tap
+document.addEventListener('pointerdown', () => { if (!_asleep && $('#modal-root').hidden && $('#app').inert) lockScreen(false); }, true);
 
 /* ------------------------------------------------------------------ *
  *  Rendering
@@ -1439,24 +1441,29 @@ function openModal(title, bodyHtml, onMount) {
     document.addEventListener('keydown', openModal._escHandler);
   }
   $('#modal-root').hidden = false;
-  $$('#app, nav.tabs, .topbar').forEach(n => { n.inert = true; }); // keyboard and screen readers stay inside the form
+  lockScreen(true); // keyboard and screen readers stay inside the form
   $('.modal').tabIndex = -1; $('.modal').focus({ preventScroll: true });
   if (onMount) onMount($('#modal-body'));
 }
 
-function closeModal() {
-  if ($('#modal-root').hidden) return;
+const lockScreen = on => $$('#app, nav.tabs, .topbar').forEach(n => { n.inert = on; });
+// Every way of closing a form comes through here, the phone's Back button too: the screen behind must be unlocked
+function hideModal() {
   $('#modal-root').hidden    = true;
   $('#modal-body').innerHTML = '';
-  $$('#app, nav.tabs, .topbar').forEach(n => { n.inert = false; });
+  lockScreen(false);
   if (openModal._escHandler) {
     document.removeEventListener('keydown', openModal._escHandler);
     openModal._escHandler = null;
   }
   if (openModal._focus && openModal._focus.isConnected) openModal._focus.focus({ preventScroll: true });
+}
+function closeModal() {
+  if ($('#modal-root').hidden) return;
+  hideModal();
   if (_modalPushed) {
     _modalPushed = false; _backPending = true;
-    history.back();
+    history.back(); clearTimeout(closeModal._t); closeModal._t = setTimeout(() => { _backPending = false; }, 1500); // some browsers never report it; the next Back must still work
   }
   render(); // news from other phones that arrived while the form was open
 }
@@ -1593,15 +1600,15 @@ function showTrayFabMenu() {
 function trayModal(shelfId, existing) {
   const speciesList = live('species');
   if (!speciesList.length) return toast(t('no_species_first'), true);
-  const t = existing || {};
+  const cur = existing || {};
   const suggested = existing ? existing.name : nextTrayName(shelfId); // e.g. "A-1"
   // If tray's speciesId doesn't match any live species, fall back to first
-  const resolvedSpeciesId = speciesList.find(s => s.id === t.speciesId)?.id || speciesList[0]?.id;
+  const resolvedSpeciesId = speciesList.find(s => s.id === cur.speciesId)?.id || speciesList[0]?.id;
   const opts = speciesList.map(s =>
     `<option value="${s.id}" ${s.id===resolvedSpeciesId?'selected':''}>${esc(s.name)} [${esc(s.id)}]</option>`).join('');
   openModal(existing?t('edit_tray'):t('add_tray'), `
     <label class="field"><span>Tray name</span>
-      <input id="f-name" value="${esc(t.name || suggested)}" placeholder="e.g. A-1" /></label>
+      <input id="f-name" value="${esc(cur.name || suggested)}" placeholder="e.g. A-1" /></label>
     <label class="field"><span>Species</span>
       <select id="f-species">${opts}</select></label>
     <button class="btn primary block" data-save>Save</button>
@@ -1914,6 +1921,7 @@ function confirmDelete(what, fn) {
  *  Backup
  * ------------------------------------------------------------------ */
 function exportJSON() {
+  if (savedJustNow('backup')) return;
   const payload = { exportedAt: new Date().toISOString(), version: 2 };
   for (const e of ENTITIES) payload[e] = state[e] || [];
   const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
@@ -2095,6 +2103,7 @@ async function init() {
   resetShadow();
 
   // Run notification check shortly after boot (non-blocking)
+  if (tidyHeld()) _doSave();
   setTimeout(checkDueNotifications, 2000);
   initHistory();
   $$('.tab').forEach(t => t.onclick = () => switchTab(t.dataset.tab));
@@ -2193,6 +2202,7 @@ async function init() {
         ind.textContent = dy > 72 ? t('ptr_release') : t('ptr_pull');
       }
     }, { passive: true });
+    appEl.addEventListener('touchcancel', () => { pulling = false; if (ptr) ptr.style.opacity = '0'; }, { passive: true });
     appEl.addEventListener('touchend', e => {
       if (!pulling) return;
       pulling = false;

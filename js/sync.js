@@ -11,7 +11,7 @@
    ================================================================== */
 'use strict';
 
-const APP_V = 203, NEED_V = 9;
+const APP_V = 204, NEED_V = 9;
 const COUNTERS = ['adultMales', 'adultFemales', 'gravidFemales', 'lactatingFemales'];
 const NOT_SENT = new Set(['id', 'updatedAt', 'syncedAt', 'via', 'enteredAt']);
 const copy = v => JSON.parse(JSON.stringify(v));
@@ -166,7 +166,7 @@ async function sync(manual) {
         });
         ENTITIES.forEach(e => ((d.changes || {})[e] || []).forEach(r => put(e, r)));
       }
-      dropIndex(); state.meta.gen = d.gen; state.meta.lastSync = d.serverTime || since; ops.forEach(o => _flying.delete(o.id)); _doSave(); if (full) _saveFull(); ok = true;
+      refused -= tidyHeld(); dropIndex(); state.meta.gen = d.gen; state.meta.lastSync = d.serverTime || since; ops.forEach(o => _flying.delete(o.id)); _doSave(); if (full) _saveFull(); ok = true;
       if (!state.outbox.length) break;
       if (ops.length && !saved && !refused) break;
     }
@@ -198,7 +198,8 @@ function takeAll(d) {
 function firstMove(old, remote) {
   const last = state.meta.lastSync || state.meta.oldSync || 0, fill = [], lost = [], blank = v => v == null || v === '' || v === false || v === 0;
   ENTITIES.forEach(e => old[e].forEach((r, id) => {
-    const s = remote[e].get(id), waiting = (state.pending[e] || {})[id] || (e === 'events' && !s), keys = Object.keys(r).filter(k => !NOT_SENT.has(k) && k !== 'by');
+    const s = remote[e].get(id); if (s && s.deleted && !(state.pending[e] || {})[id]) return; // deleted in the Sheet: small details about it no longer matter
+    const waiting = (state.pending[e] || {})[id] || (e === 'events' && !s), keys = Object.keys(r).filter(k => !NOT_SENT.has(k) && k !== 'by');
     if (state.outbox.some(op => op.ch.some(c => c.e === e && c.id === id))) return;
     if (!s) {
       if (r.deleted) return; const c = { e, id, isNew: true, set: {} }; keys.concat(r.by ? ['by'] : []).forEach(k => { if (!Core.same(r[k], null)) c.set[k] = [null, r[k]]; });
@@ -211,6 +212,17 @@ function firstMove(old, remote) {
   }));
   for (let i = 0; i < fill.length; i += 100) state.outbox.push(Object.assign(oldOp({}, fill[i]), { ch: fill.slice(i, i + 100), fill: true, what: 'Details only this phone had' }));
   if (lost.length) state.held.push({ op: Object.assign(oldOp({}, lost[0]), { ch: lost, what: 'On this phone only' }), code: 'phoneonly', why: '', info: { n: lost.length }, at: now() });
+}
+// Details an older phone added in bulk are refused as a whole when one record was deleted meanwhile. Nobody needs to
+// decide that: leave out the deleted records and send the rest again. Returns how many packages were settled.
+function tidyHeld() {
+  const list = state.held.filter(h => h.op.fill && h.code === 'gone'); if (!list.length) return 0;
+  state.held = state.held.filter(h => !list.includes(h));
+  list.forEach(h => {
+    const ch = h.op.ch.filter(c => { const r = state[c.e].find(q => q.id === c.id); return r && !r.deleted && c.id !== (h.info || {}).id; }); if (!ch.length) return;
+    state.outbox.push(Object.assign({}, h.op, { id: uid(), ch, tried: false })); ch.forEach(c => applyChange(state[c.e].find(q => q.id === c.id), c));
+  });
+  dropIndex(); resetShadow(); return list.length;
 }
 const oldOp = (r, c) => ({ id: uid(), at: r.updatedAt || now(), what: 'Saved by an older app version', by: r.by || state.meta.keeper || '', phone: phoneId(), sure: ['counted', 'twin'], ch: [c] });
 

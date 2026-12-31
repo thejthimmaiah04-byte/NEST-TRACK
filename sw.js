@@ -2,7 +2,7 @@
    when the signal returns while the app is closed (Android). */
 importScripts('js/send.js');
 const KIND = /trial/i.test(self.location.pathname) ? 'trial-' : ''; // a trial copy never clears the live app's files
-const CACHE = KIND + 'rbm-v203';
+const CACHE = KIND + 'rbm-v204';
 const ASSETS = [
   './',
   './index.html',

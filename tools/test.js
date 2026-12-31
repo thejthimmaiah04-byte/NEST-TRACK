@@ -104,6 +104,18 @@ const PART = process.env.PART, N = Number(process.env.RUNS || 60), KIDS = Math.m
     const snap = JSON.stringify(s.book.l.map(q => [q.getName(), q._s.a])); a.remove(t.id, 'Adult', 'Sold', { am: 0, af: 1 }); await a.sync(); JSON.parse(snap, (k, v) => typeof v === 'string' && /^\d{4}-\d\d-\d\dT.*Z$/.test(v) && v.length === 24 ? new Date(v) : v).forEach(([n, d]) => { s.book.getSheetByName(n)._s.a = d; });
     s.G.refreshSummaries(); await a.sync(); ok('12 Google “version history” is noticed, phones reload', a.rec('trays', t.id).adultFemales === 7 && s.mails.some(m => /earlier version/.test(m[2])));
   }
+  { // ---------- bulk details about records that were deleted meanwhile ----------
+    const [s, a, b] = await two(), ts = pick(s).slice(0, 3), note = t => ({ e: 'trays', id: t.id, set: { notes: [S(s, 'trays', t.id).notes, 'kept ' + t.id] } });
+    const R = S(s, 'trays', ts[0].id), op = { id: 'fill1', at: Date.now(), what: 'Details only this phone had', by: '', phone: 'p', sure: ['counted', 'twin'], fill: true, ch: ts.map(note) };
+    a.state.held.push({ op, code: 'gone', why: '', info: { e: 'trays', id: ts[0].id }, at: Date.now() }); a.C.tidyHeld ? a.C.tidyHeld() : a.run('tidyHeld()'); await a.sync();
+    ok('bulk details: no decision asked, the rest is saved', !a.state.held.length && !a.state.outbox.length && [1, 2].every(i => S(s, 'trays', ts[i].id).notes === 'kept ' + ts[i].id) && S(s, 'trays', ts[0].id).notes === R.notes, [a.state.held.length, a.state.outbox.length]);
+  }
+  { // ---------- forms that once crashed when opened; repeated taps on a save button ----------
+    const [s, a] = await two(), t = pick(s)[0], got = []; a.C.__got = got; a.run('__open = openModal; openModal = (q, h) => { __got.push([q, h]); }');
+    let e1 = ''; try { a.run(`trayModal('${t.shelfId}', byId('trays', '${t.id}')); trayModal('${t.shelfId}')`); } catch (e) { e1 = e.message; } a.run('openModal = __open');
+    ok('add and edit tray open, with the name filled in', !e1 && got.length === 2 && got.every(g => g[0]) && got[0][1].includes(`value="${t.name}"`), [e1, got.length]);
+    ok('five quick taps save one file', a.run(`[1, 2, 3, 4, 5].filter(() => !savedJustNow('r.html')).length`) === 1);
+  }
   { // ---------- the phone itself fails ----------
     const [s, a] = await two(), t = pick(s)[0], F = t.adultFemales, full = 'rbm.state.v1', copyOf = p => ({ store: { ...p.store }, idb: { ...p.idb } }), adultsOf = p => p.rec('trays', t.id).adultFemales, die = p => p.remove(t.id, 'Adult', 'Dead', { am: 0, af: 1 });
     a.net.on = false; const before = copyOf(a); die(a); const cut = { store: { ...a.store, [full]: before.store[full] }, idb: { ...a.idb, main: before.idb.main } };
